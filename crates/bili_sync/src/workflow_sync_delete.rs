@@ -186,18 +186,23 @@ mod tests {
     }
 
     fn bangumi(ep_id: &str) -> VideoInfo {
-        serde_json::from_value(json!({
-            "title": "测试番剧",
-            "season_id": "1",
-            "ep_id": ep_id,
-            "bvid": "BVshared",
-            "cid": "1",
-            "cover": "",
-            "intro": "",
-            "pubdate": 1620000000,
-            "duration": 100
-        }))
-        .expect("应解析为 Bangumi")
+        VideoInfo::Bangumi {
+            title: "测试番剧".to_string(),
+            season_id: "1".to_string(),
+            ep_id: ep_id.to_string(),
+            bvid: "BVshared".to_string(),
+            cid: "1".to_string(),
+            cover: String::new(),
+            intro: String::new(),
+            pubtime: chrono::DateTime::from_timestamp(1_620_000_000, 0).unwrap(),
+            duration: Some(100),
+            show_title: None,
+            season_number: None,
+            episode_number: None,
+            share_copy: None,
+            show_season_type: None,
+            actors: None,
+        }
     }
 
     #[test]
