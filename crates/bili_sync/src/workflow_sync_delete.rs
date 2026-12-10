@@ -69,9 +69,27 @@ impl SeenVideos {
     }
 }
 
-/// 判断某个源当前是否处于"全量扫描删除"模式。
+/// 判断某个源当前是否可以安全地执行"源侧删除同步"。
+///
+/// 必须同时满足：
+/// - 源开启了「扫描已删除视频」（此时 favorite/submission 的 should_take 才会恒 true、
+///   走全量枚举）；
+/// - 源类型能在本轮完整枚举列表。番剧 / 课程 / 漫画的流受 `latest_row_at`
+///   增量过滤且优先读缓存，无法保证"没见到 == 源里没有"，因此排除，避免误删。
 pub fn sync_delete_enabled(video_source: &VideoSourceEnum) -> bool {
-    video_source.scan_deleted_videos()
+    if !video_source.scan_deleted_videos() {
+        return false;
+    }
+    match video_source {
+        VideoSourceEnum::WatchLater(_)
+        | VideoSourceEnum::Collection(_)
+        | VideoSourceEnum::Favorite(_)
+        | VideoSourceEnum::Submission(_) => true,
+        // 剧集型源受增量/缓存影响，不能可靠判定"从源移除"，跳过同步删除。
+        VideoSourceEnum::BangumiSource(_)
+        | VideoSourceEnum::PugvSource(_)
+        | VideoSourceEnum::MangaSource(_) => false,
+    }
 }
 
 /// 扫描完成后，删除"源里已不存在"的本地视频。
