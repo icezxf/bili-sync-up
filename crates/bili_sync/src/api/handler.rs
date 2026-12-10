@@ -7656,6 +7656,11 @@ async fn delete_video_files_from_video_and_pages(
                             }
                         }
                     }
+
+                    // 字幕/AI 字幕按语言后缀命名（xxx.zh-CN.srt、xxx.zh-CN.ai.srt、
+                    // xxx.en.srt 等），上面的固定列表匹配不到，按前缀扫描删除。
+                    deleted_count +=
+                        crate::utils::media_cleanup::delete_subtitle_sidecars(parent_dir, &file_stem_str).await;
                 }
             }
         }

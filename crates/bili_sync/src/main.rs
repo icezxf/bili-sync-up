@@ -30,6 +30,7 @@ mod unified_downloader;
 mod utils;
 mod workflow;
 mod workflow_danmaku;
+mod workflow_sync_delete;
 mod youtube;
 
 use std::fmt::Debug;

@@ -1901,6 +1901,11 @@ pub async fn refresh_video_source<'a>(
     let mut max_datetime = latest_row_at;
     let beijing_tz = crate::utils::time_format::beijing_timezone();
 
+    // 源侧删除同步：仅当源开启「扫描已删除视频」时，记录本次全量扫描见到的视频，
+    // 扫描完整结束后据此删除已从源移除的本地视频。
+    let mut seen_videos = crate::workflow_sync_delete::SeenVideos::new();
+    let sync_delete_on = crate::workflow_sync_delete::sync_delete_enabled(video_source);
+
     async fn ingest_batch(
         video_source: &VideoSourceEnum,
         connection: &DatabaseConnection,
@@ -2159,6 +2164,11 @@ pub async fn refresh_video_source<'a>(
             break;
         }
 
+        // 记录本次全量扫描见到的视频标识，供源侧删除同步比对
+        if sync_delete_on {
+            seen_videos.observe(&video_info);
+        }
+
         buffer.push(video_info);
         if buffer.len() >= 10 {
             let videos_info = std::mem::take(&mut buffer);
@@ -2166,10 +2176,28 @@ pub async fn refresh_video_source<'a>(
         }
     }
 
-    if !buffer.is_empty() && !(token.is_cancelled() || crate::task::TASK_CONTROLLER.is_paused()) {
+    let scan_interrupted = token.is_cancelled() || crate::task::TASK_CONTROLLER.is_paused();
+    if !buffer.is_empty() && !scan_interrupted {
         let videos_info = std::mem::take(&mut buffer);
         ingest_batch(video_source, connection, videos_info, &mut count, &mut new_videos).await?;
     }
+
+    // 源侧删除同步：仅在未被取消/暂停、且完整枚举的扫描后执行。
+    // 若本轮被中断，seen.complete 保持 false，同步删除会自动跳过，避免误删。
+    if sync_delete_on && !scan_interrupted {
+        seen_videos.mark_complete();
+        match crate::workflow_sync_delete::sync_delete_missing_videos(video_source, &seen_videos, connection).await {
+            Ok(removed) if removed > 0 => info!(
+                "{}「{}」源侧删除同步完成，共硬删除 {} 个本地视频",
+                video_source.source_type_display(),
+                video_source.source_name_display(),
+                removed
+            ),
+            Ok(_) => {}
+            Err(e) => warn!("源侧删除同步失败: {:#}", e),
+        }
+    }
+
     if max_datetime != latest_row_at {
         let beijing_datetime_string = max_datetime.format("%Y-%m-%d %H:%M:%S").to_string();
         video_source
