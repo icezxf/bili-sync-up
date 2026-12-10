@@ -33,9 +33,7 @@ impl SeenVideos {
     /// 记录一个本次扫描见到的视频。
     pub fn observe(&mut self, info: &VideoInfo) {
         match info {
-            VideoInfo::Bangumi { ep_id, .. }
-            | VideoInfo::Pugv { ep_id, .. }
-            | VideoInfo::Manga { ep_id, .. } => {
+            VideoInfo::Bangumi { ep_id, .. } | VideoInfo::Pugv { ep_id, .. } | VideoInfo::Manga { ep_id, .. } => {
                 self.ep_ids.insert(ep_id.clone());
             }
             _ => {
@@ -132,7 +130,10 @@ pub async fn sync_delete_missing_videos(
     for model in &to_delete {
         // 先走已有的软删除：删本地文件（含字幕/NFO/封面 sidecar）+ 清空 page + 标记 deleted=1
         if let Err(e) = crate::task::delete_video_internal(std::sync::Arc::new(connection.clone()), model.id).await {
-            warn!("源侧删除同步：删除本地文件失败: {}（{}）: {:#}", model.name, model.bvid, e);
+            warn!(
+                "源侧删除同步：删除本地文件失败: {}（{}）: {:#}",
+                model.name, model.bvid, e
+            );
             continue;
         }
         // 再物理删除 video 记录，实现不可恢复的硬删除
@@ -141,10 +142,7 @@ pub async fn sync_delete_missing_videos(
             continue;
         }
         deleted += 1;
-        info!(
-            "源侧已移除，同步硬删除本地视频: {}（{}）",
-            model.name, model.bvid
-        );
+        info!("源侧已移除，同步硬删除本地视频: {}（{}）", model.name, model.bvid);
     }
 
     Ok(deleted)
