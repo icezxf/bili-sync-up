@@ -86,9 +86,7 @@ pub fn sync_delete_enabled(video_source: &VideoSourceEnum) -> bool {
         | VideoSourceEnum::Favorite(_)
         | VideoSourceEnum::Submission(_) => true,
         // 剧集型源受增量/缓存影响，不能可靠判定"从源移除"，跳过同步删除。
-        VideoSourceEnum::BangumiSource(_)
-        | VideoSourceEnum::PugvSource(_)
-        | VideoSourceEnum::MangaSource(_) => false,
+        VideoSourceEnum::BangumiSource(_) | VideoSourceEnum::PugvSource(_) | VideoSourceEnum::MangaSource(_) => false,
     }
 }
 
