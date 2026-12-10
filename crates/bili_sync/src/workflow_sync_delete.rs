@@ -163,3 +163,66 @@ pub async fn sync_delete_missing_videos(
 
     Ok(deleted)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn watch_later(bvid: &str) -> VideoInfo {
+        serde_json::from_value(json!({
+            "title": "测试视频",
+            "bvid": bvid,
+            "desc": "",
+            "pic": "",
+            "upper": { "mid": 1, "name": "UP", "face": "" },
+            "ctime": 1620000000,
+            "add_at": 1620000000,
+            "pubdate": 1620000000,
+            "duration": 100,
+            "state": 0
+        }))
+        .expect("应解析为 WatchLater")
+    }
+
+    fn bangumi(ep_id: &str) -> VideoInfo {
+        serde_json::from_value(json!({
+            "title": "测试番剧",
+            "season_id": "1",
+            "ep_id": ep_id,
+            "bvid": "BVshared",
+            "cid": "1",
+            "cover": "",
+            "intro": "",
+            "pubdate": 1620000000,
+            "duration": 100
+        }))
+        .expect("应解析为 Bangumi")
+    }
+
+    #[test]
+    fn observes_bvid_for_normal_videos() {
+        let mut seen = SeenVideos::new();
+        seen.observe(&watch_later("BV1"));
+        seen.observe(&watch_later("BV2"));
+        assert_eq!(seen.bvids.len(), 2);
+        assert!(seen.bvids.contains("BV1"));
+        assert!(seen.ep_ids.is_empty());
+    }
+
+    #[test]
+    fn observes_ep_id_for_episode_videos() {
+        let mut seen = SeenVideos::new();
+        seen.observe(&bangumi("ep111"));
+        seen.observe(&bangumi("ep222"));
+        assert_eq!(seen.ep_ids.len(), 2);
+        assert!(seen.ep_ids.contains("ep111"));
+        assert!(seen.bvids.is_empty(), "剧集型不应写入 bvid 集合");
+    }
+
+    #[test]
+    fn incomplete_scan_is_not_marked_complete() {
+        let seen = SeenVideos::new();
+        assert!(!seen.complete, "新建的 seen 必须默认未完成，防止中断扫描误删");
+    }
+}
