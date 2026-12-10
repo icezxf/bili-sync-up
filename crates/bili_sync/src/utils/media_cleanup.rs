@@ -45,3 +45,80 @@ pub async fn delete_subtitle_sidecars(parent_dir: &Path, file_stem: &str) -> usi
     }
     deleted
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "bili-sync-media-cleanup-{}-{}",
+            name,
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn touch(dir: &std::path::Path, name: &str) {
+        fs::write(dir.join(name), b"test").unwrap();
+    }
+
+    #[tokio::test]
+    async fn deletes_all_subtitle_variants() {
+        let dir = temp_dir("variants");
+        for name in [
+            "video.srt",
+            "video.zh-CN.srt",
+            "video.zh-CN.ai.srt",
+            "video.en.srt",
+            "video.zh-CN.bilingual.srt",
+            "video.zh-CN.default.ass",
+            "video.ass",
+            "video.xml",
+            "video.EN.SRT",
+        ] {
+            touch(&dir, name);
+        }
+        let deleted = delete_subtitle_sidecars(&dir, "video").await;
+        assert_eq!(deleted, 9, "所有字幕变体都应被删除");
+        let left: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        assert!(left.is_empty(), "不应有残留: {:?}", left);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn does_not_delete_other_videos_or_media() {
+        let dir = temp_dir("boundary");
+        touch(&dir, "video.zh-CN.ai.srt");
+        touch(&dir, "video2.zh-CN.srt");
+        touch(&dir, "video.mp4");
+        touch(&dir, "video.nfo");
+        touch(&dir, "video-thumb.jpg");
+        touch(&dir, "other.en.srt");
+
+        let deleted = delete_subtitle_sidecars(&dir, "video").await;
+        assert_eq!(deleted, 1, "只应删除目标视频的字幕");
+        assert!(!dir.join("video.zh-CN.ai.srt").exists());
+        assert!(dir.join("video2.zh-CN.srt").exists());
+        assert!(dir.join("video.mp4").exists());
+        assert!(dir.join("video.nfo").exists());
+        assert!(dir.join("video-thumb.jpg").exists());
+        assert!(dir.join("other.en.srt").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn missing_dir_returns_zero() {
+        let dir = std::env::temp_dir().join("bili-sync-media-cleanup-nonexistent");
+        let _ = fs::remove_dir_all(&dir);
+        let deleted = delete_subtitle_sidecars(&dir, "video").await;
+        assert_eq!(deleted, 0);
+    }
+}
