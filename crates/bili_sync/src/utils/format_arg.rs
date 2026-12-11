@@ -422,6 +422,7 @@ mod tests {
             total_file_size_bytes: None,
             skip_reason: None,
             metadata_refresh_pending: false,
+            cloud_uploaded: false,
         };
 
         // 测试使用API标题的情况
