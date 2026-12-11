@@ -79,7 +79,6 @@ fn random_str(n: usize) -> String {
 
 /// 北京时间时间戳 `YYYY-MM-DD HH:MM:SS`。
 fn beijing_now() -> String {
-    use chrono::TimeZone;
     let beijing = chrono::Utc::now().with_timezone(&chrono::FixedOffset::east_opt(8 * 3600).unwrap());
     beijing.format("%Y-%m-%d %H:%M:%S").to_string()
 }
