@@ -23998,6 +23998,78 @@ pub async fn ai_rename_history(
     }))
 }
 
+// ==================== 移动云盘(139) 配置与测试 API ====================
+
+/// 查看移动云盘配置状态
+pub async fn cloud_mobile_status(
+    Extension(db): Extension<Arc<DatabaseConnection>>,
+) -> Result<ApiResponse<serde_json::Value>, ApiError> {
+    let configured = crate::cloud_service::get_auth(db.as_ref())
+        .await
+        .map_err(|e| ApiError::from(anyhow!("读取云盘配置失败: {}", e)))?
+        .map(|a| !a.trim().is_empty())
+        .unwrap_or(false);
+    let enabled = crate::cloud_service::is_enabled(db.as_ref())
+        .await
+        .map_err(|e| ApiError::from(anyhow!("读取云盘开关失败: {}", e)))?;
+    let remote_root = crate::cloud_service::get_remote_root(db.as_ref())
+        .await
+        .map_err(|e| ApiError::from(anyhow!("读取云盘根目录失败: {}", e)))?;
+    Ok(ApiResponse::ok(serde_json::json!({
+        "configured": configured,
+        "enabled": enabled,
+        "remote_root": remote_root,
+        "provider": "mobile139",
+    })))
+}
+
+/// 设置移动云盘配置（auth / enabled / remote_root 任意组合）
+pub async fn cloud_mobile_config(
+    Extension(db): Extension<Arc<DatabaseConnection>>,
+    axum::Json(params): axum::Json<serde_json::Value>,
+) -> Result<ApiResponse<serde_json::Value>, ApiError> {
+    if let Some(auth) = params.get("auth").and_then(|v| v.as_str()) {
+        crate::cloud_service::set_auth(db.as_ref(), auth)
+            .await
+            .map_err(|e| ApiError::from(anyhow!("保存 Authorization 失败: {}", e)))?;
+    }
+    if let Some(enabled) = params.get("enabled").and_then(|v| v.as_bool()) {
+        crate::cloud_service::set_enabled(db.as_ref(), enabled)
+            .await
+            .map_err(|e| ApiError::from(anyhow!("保存开关失败: {}", e)))?;
+    }
+    if let Some(root) = params.get("remote_root").and_then(|v| v.as_str()) {
+        crate::cloud_service::set_remote_root(db.as_ref(), root)
+            .await
+            .map_err(|e| ApiError::from(anyhow!("保存根目录失败: {}", e)))?;
+    }
+    Ok(ApiResponse::ok(serde_json::json!({ "success": true })))
+}
+
+/// 测试云盘连通性：列根目录前 20 项
+pub async fn cloud_mobile_test(
+    Extension(db): Extension<Arc<DatabaseConnection>>,
+) -> Result<ApiResponse<serde_json::Value>, ApiError> {
+    let cloud = crate::cloud_service::client(db.as_ref())
+        .await
+        .map_err(|e| ApiError::from(anyhow!("创建云盘客户端失败: {}", e)))?
+        .ok_or_else(|| ApiError::from(anyhow!("未配置移动云盘 Authorization")))?;
+    let items = cloud
+        .list_dir("/")
+        .await
+        .map_err(|e| ApiError::from(anyhow!("列目录失败: {}", e)))?;
+    let preview: Vec<serde_json::Value> = items
+        .iter()
+        .take(20)
+        .map(|(name, is_dir, id)| serde_json::json!({ "name": name, "is_dir": is_dir, "id": id }))
+        .collect();
+    Ok(ApiResponse::ok(serde_json::json!({
+        "success": true,
+        "count": items.len(),
+        "items": preview,
+    })))
+}
+
 #[cfg(test)]
 mod staging_cleanup_tests {
     use super::*;
