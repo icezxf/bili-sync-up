@@ -794,6 +794,7 @@ mod tests {
             total_file_size_bytes: Set(None),
             skip_reason: Set(None),
             metadata_refresh_pending: Set(false),
+            cloud_uploaded: Set(false),
         }
         .insert(db)
         .await
