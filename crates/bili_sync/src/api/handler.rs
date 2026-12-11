@@ -7236,6 +7236,11 @@ pub async fn delete_video_internal(db: Arc<DatabaseConnection>, video_id: i32) -
 
     let source_base_paths = collect_video_source_base_paths(db.as_ref(), &video).await?;
 
+    // 移动云盘(139)：按映射删除该视频对应的云盘文件（失败仅告警，不阻断本地删除）
+    if let Err(e) = crate::cloud_service::delete_video_cloud_files(db.as_ref(), video_id).await {
+        warn!("删除云盘文件失败（继续本地删除）: video_id={} - {:#}", video_id, e);
+    }
+
     // 删除本地文件 - 根据page表中的路径精确删除
     let deleted_files = delete_video_files_from_pages(db.as_ref(), video_id).await?;
 
