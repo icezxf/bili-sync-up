@@ -40,10 +40,11 @@ async fn set_config(conn: &DatabaseConnection, key: &str, value: serde_json::Val
         .one(conn)
         .await?;
     match existing {
-        Some(mut m) => {
-            m.value_json = value_json;
-            m.updated_at = now_standard_string();
-            m.update(conn).await?;
+        Some(m) => {
+            let mut active: config_item::ActiveModel = m.into();
+            active.value_json = Set(value_json);
+            active.updated_at = Set(now_standard_string());
+            active.update(conn).await?;
         }
         None => {
             config_item::ActiveModel {
