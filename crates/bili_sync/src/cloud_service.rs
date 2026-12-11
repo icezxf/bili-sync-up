@@ -174,6 +174,121 @@ pub async fn upload_file(
     Ok((file_id, mode))
 }
 
+/// 把一个视频的所有本地文件上传到云盘，成功后清理本地并标记 cloud_uploaded。
+///
+/// local_dir: 视频本地目录（video.path）；rel_dir: 云盘上的相对目录（如 "B站/UP主/视频名"）。
+/// 返回上传的文件数。任一文件上传失败则整体失败（不删本地、不标记），下次可重试。
+pub async fn upload_video_and_cleanup(
+    conn: &DatabaseConnection,
+    video_id: i32,
+    local_dir: &std::path::Path,
+    rel_dir: &str,
+) -> Result<usize> {
+    use anyhow::bail;
+    let cloud = client(conn).await?.context("移动云盘未配置 Authorization")?;
+    let remote_root = get_remote_root(conn).await?;
+    let dir_id = ensure_remote_dir(&cloud, &remote_root, rel_dir).await?;
+
+    // 收集目录下所有文件（含子目录，保持相对结构）
+    let mut files: Vec<(std::path::PathBuf, String)> = Vec::new();
+    collect_files(local_dir, local_dir, &mut files).await?;
+    if files.is_empty() {
+        bail!("视频目录为空，跳过上传: {}", local_dir.display());
+    }
+
+    // 逐个上传并写映射
+    let remote_path = if remote_root.trim().is_empty() {
+        rel_dir.trim_matches('/').to_string()
+    } else {
+        format!("{}/{}", remote_root.trim_matches('/'), rel_dir.trim_matches('/'))
+    };
+    let mut uploaded = 0usize;
+    for (local_path, relative) in &files {
+        let file_name = relative.clone(); // 含子目录的相对路径作为云盘文件名
+        let bytes = tokio::fs::read(local_path)
+            .await
+            .with_context(|| format!("读取本地文件失败: {}", local_path.display()))?;
+        let (file_id, mode) = cloud.upload(&dir_id, &file_name, &bytes).await?;
+        cloud_file_map::ActiveModel {
+            video_id: Set(video_id),
+            page_id: Set(None),
+            remote_path: Set(remote_path.clone()),
+            file_name: Set(file_name.clone()),
+            remote_file_id: Set(file_id.clone()),
+            provider: Set(PROVIDER.to_string()),
+            created_at: Set(now_standard_string()),
+            ..Default::default()
+        }
+        .insert(conn)
+        .await?;
+        uploaded += 1;
+        info!("已上传 {}（fileId={}, mode={}）", relative, file_id, mode);
+    }
+
+    // 全部成功后删除本地文件与目录
+    for (local_path, _) in &files {
+        if let Err(e) = tokio::fs::remove_file(local_path).await {
+            warn!("删除本地文件失败: {} - {}", local_path.display(), e);
+        }
+    }
+    // 递归删除空目录
+    let _ = remove_empty_dirs(local_dir).await;
+
+    // 标记 video 已上传（保留记录避免重复下载）
+    if let Some(video) = bili_sync_entity::video::Entity::find_by_id(video_id).one(conn).await? {
+        let mut active: bili_sync_entity::video::ActiveModel = video.into();
+        active.cloud_uploaded = Set(true);
+        active.update(conn).await?;
+    }
+
+    info!(
+        "视频 video_id={} 已全部上传云盘（{} 个文件），本地已清理",
+        video_id, uploaded
+    );
+    Ok(uploaded)
+}
+
+/// 递归收集目录下所有文件，relative 为相对 root 的路径（用 / 分隔）。
+fn collect_files<'a>(
+    root: &'a std::path::Path,
+    dir: &'a std::path::Path,
+    out: &'a mut Vec<(std::path::PathBuf, String)>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>> {
+    Box::pin(async move {
+        let mut entries = tokio::fs::read_dir(dir).await?;
+        while let Some(entry) = entries.next_entry().await? {
+            let path = entry.path();
+            if path.is_dir() {
+                collect_files(root, &path, out).await?;
+            } else if path.is_file() {
+                let rel = path
+                    .strip_prefix(root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                out.push((path, rel));
+            }
+        }
+        Ok(())
+    })
+}
+
+/// 递归删除空目录（从叶到根）。
+fn remove_empty_dirs(dir: &std::path::Path) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+    Box::pin(async move {
+        let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+            return;
+        };
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            if entry.path().is_dir() {
+                remove_empty_dirs(&entry.path()).await;
+            }
+        }
+        // 尝试删除当前目录（非空会失败，忽略）
+        let _ = tokio::fs::remove_dir(dir).await;
+    })
+}
+
 /// 按 video_id 删除该视频的所有云盘文件映射，并删除云盘文件。
 pub async fn delete_video_cloud_files(conn: &DatabaseConnection, video_id: i32) -> Result<usize> {
     let cloud = match client(conn).await? {
