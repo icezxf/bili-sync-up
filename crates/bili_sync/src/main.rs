@@ -6,6 +6,7 @@ mod api;
 mod aria2_downloader;
 mod auth;
 mod bilibili;
+mod cloud_service;
 mod config;
 mod credential_store;
 mod database;
