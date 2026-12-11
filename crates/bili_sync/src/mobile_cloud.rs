@@ -14,7 +14,6 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
 use base64::Engine;
-use md5::{Digest as Md5Digest, Md5};
 use reqwest::header::{HeaderMap, HeaderValue, CONTENT_LENGTH, CONTENT_TYPE};
 use reqwest::Client;
 use sha2::{Digest as ShaDigest, Sha256};
@@ -48,19 +47,22 @@ fn go_escape(s: &str) -> String {
             _ => out.push_str(&format!("%{:02X}", b)),
         }
     }
+    // JS encodeURIComponent 会保留 ! * ' ( )，goEscape 把它们转成 %21 %2A %27 %28 %29，
+    // 上面按字节已经全部转义，这里无需再处理（! 的 ASCII 0x21 已被转成 %21）。
     out
 }
 
 fn md5_hex(s: &str) -> String {
-    let mut h = Md5::new();
-    h.update(s.as_bytes());
-    format!("{:x}", h.finalize())
+    format!("{:x}", md5::compute(s.as_bytes()))
 }
 
 fn random_str(n: usize) -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
     const CH: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-    let seed = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let seed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
     let mut x = seed as u64 ^ (std::process::id() as u64).wrapping_mul(0x9E3779B97F4A7C15);
     let mut s = String::with_capacity(n);
     for _ in 0..n {
@@ -80,6 +82,7 @@ fn beijing_now() -> String {
 }
 
 /// 计算 mcloud-sign 头：`ts,rand,HASH`。
+/// sign_body 是"用于签名的 body"（d139.mjs 用固定的 getDisk body），不是实际请求 body。
 fn mcloud_sign(body: &str, ts: &str, rand: &str) -> String {
     let enc = go_escape(body);
     let mut chars: Vec<char> = enc.chars().collect();
@@ -92,6 +95,7 @@ fn mcloud_sign(body: &str, ts: &str, rand: &str) -> String {
 
 /// 用于签名的固定 getDisk body（d139.mjs 的 signFor）。
 fn sign_body(catalog_id: &str, phone: &str) -> String {
+    // 字段顺序无关（签名会把转义后的字符串按字符排序），用 serde_json 保证格式稳定。
     let body = serde_json::json!({
         "catalogID": if catalog_id.is_empty() { "/" } else { catalog_id },
         "sortDirection": 1,
@@ -108,13 +112,18 @@ fn sign_body(catalog_id: &str, phone: &str) -> String {
 /// 移动云盘客户端。
 pub struct MobileCloud {
     client: Client,
-    auth: String,
+    auth: String, // 已去掉 Basic 前缀的 base64
     phone: String,
 }
 
 impl MobileCloud {
     pub fn new(authorization: &str) -> Result<Self> {
-        let auth = authorization.trim().strip_prefix("Basic ").unwrap_or(authorization.trim()).trim().to_string();
+        let auth = authorization
+            .trim()
+            .strip_prefix("Basic ")
+            .unwrap_or(authorization.trim())
+            .trim()
+            .to_string();
         if auth.is_empty() {
             bail!("移动云盘 Authorization 为空");
         }
@@ -158,6 +167,7 @@ impl MobileCloud {
         insert(&mut h, "x-yun-client-info", X_YUN_CLIENT_INFO.into());
         insert(&mut h, "x-yun-module-type", "100".into());
         insert(&mut h, "x-yun-svc-type", "1".into());
+        // mcloud-sign 用北京时间
         let ts = beijing_now();
         let rand = random_str(16);
         let sign = mcloud_sign(&sign_body(sign_catalog, &self.phone), &ts, &rand);
@@ -165,6 +175,7 @@ impl MobileCloud {
         h
     }
 
+    /// 调用 139 API，带网络抖动重试（对齐 d139.mjs 的 8 次重试）。
     async fn call(&self, path: &str, body: &serde_json::Value, sign_catalog: &str) -> Result<serde_json::Value> {
         let url = format!("{}{}", BASE, path);
         let raw = serde_json::to_string(body)?;
@@ -184,7 +195,11 @@ impl MobileCloud {
                         .with_context(|| format!("139 {} 返回非 JSON: {}", path, &text[..text.len().min(120)]))?;
                     let code = j.get("code").and_then(|v| v.as_str()).unwrap_or("");
                     if code != "0000" {
-                        let desc = j.get("desc").or_else(|| j.get("message")).and_then(|v| v.as_str()).unwrap_or("");
+                        let desc = j
+                            .get("desc")
+                            .or_else(|| j.get("message"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
                         bail!("139 {} 失败 [{}]: {}", path, code, desc);
                     }
                     return Ok(j.get("data").cloned().unwrap_or(serde_json::Value::Null));
@@ -200,6 +215,7 @@ impl MobileCloud {
         bail!("139 {} 网络失败: {}", path, last_err);
     }
 
+    /// 列出目录内容，返回 (name, is_dir, id)。
     pub async fn list_dir(&self, handle: &str) -> Result<Vec<(String, bool, String)>> {
         let parent = if handle.is_empty() { "/" } else { handle };
         let mut out = Vec::new();
@@ -212,20 +228,47 @@ impl MobileCloud {
                 "orderDirection": "DESC",
             });
             let data = self.call("/file/list", &body, parent).await?;
-            let items = data.get("items").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+            let items = data
+                .get("items")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
             for it in items {
-                let name = it.get("name").or_else(|| it.get("catalogName")).and_then(|v| v.as_str()).unwrap_or("").to_string();
-                if name.is_empty() { continue; }
-                let is_dir = it.get("type").and_then(|v| v.as_str()).unwrap_or("").eq_ignore_ascii_case("folder");
-                let id = it.get("fileId").or_else(|| it.get("catalogId")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let name = it
+                    .get("name")
+                    .or_else(|| it.get("catalogName"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if name.is_empty() {
+                    continue;
+                }
+                let is_dir = it
+                    .get("type")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .eq_ignore_ascii_case("folder");
+                let id = it
+                    .get("fileId")
+                    .or_else(|| it.get("catalogId"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
                 out.push((name, is_dir, id));
             }
-            cursor = data.get("nextPageCursor").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            if cursor.is_empty() { break; }
+            cursor = data
+                .get("nextPageCursor")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if cursor.is_empty() {
+                break;
+            }
         }
         Ok(out)
     }
 
+    /// 路径 → 目录 fileId（逐级按名字找）。
     pub async fn resolve_dir(&self, path: &str) -> Result<String> {
         let parts: Vec<&str> = path.split('/').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
         let mut id = "/".to_string();
@@ -240,23 +283,50 @@ impl MobileCloud {
         Ok(id)
     }
 
+    /// 创建目录，返回 fileId。
     pub async fn mkdir(&self, parent_id: &str, name: &str) -> Result<String> {
         let parent = if parent_id.is_empty() { "/" } else { parent_id };
-        let body = serde_json::json!({ "parentFileId": parent, "name": name, "type": "folder" });
+        let body = serde_json::json!({
+            "parentFileId": parent,
+            "name": name,
+            "type": "folder",
+        });
         let data = self.call("/file/create", &body, parent).await?;
-        Ok(data.get("fileId").or_else(|| data.get("id")).and_then(|v| v.as_str()).unwrap_or("").to_string())
+        let id = data
+            .get("fileId")
+            .or_else(|| data.get("id"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        Ok(id)
     }
 
+    /// 等待异步任务完成（移动/删除）。
     async fn wait_task(&self, task_id: &str) -> Result<bool> {
-        if task_id.is_empty() { return Ok(true); }
+        if task_id.is_empty() {
+            return Ok(true);
+        }
         for _ in 0..20 {
             tokio::time::sleep(Duration::from_millis(1500)).await;
             let body = serde_json::json!({ "taskId": task_id });
-            let data = self.call("/task/get", &body, "/").await.unwrap_or(serde_json::Value::Null);
-            let status = data.get("taskInfo").and_then(|v| v.get("status")).or_else(|| data.get("status"))
-                .and_then(|v| v.as_str()).unwrap_or("").to_string();
-            if status.eq_ignore_ascii_case("Succeed") { return Ok(true); }
-            if status.eq_ignore_ascii_case("Fail") || status.eq_ignore_ascii_case("Failed") || status.eq_ignore_ascii_case("Error") {
+            let data = self
+                .call("/task/get", &body, "/")
+                .await
+                .unwrap_or(serde_json::Value::Null);
+            let status = data
+                .get("taskInfo")
+                .and_then(|v| v.get("status"))
+                .or_else(|| data.get("status"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if status.eq_ignore_ascii_case("Succeed") {
+                return Ok(true);
+            }
+            if status.eq_ignore_ascii_case("Fail")
+                || status.eq_ignore_ascii_case("Failed")
+                || status.eq_ignore_ascii_case("Error")
+            {
                 bail!("139 异步任务失败: {}", status);
             }
         }
@@ -264,16 +334,25 @@ impl MobileCloud {
         Ok(false)
     }
 
+    /// 删除（走回收站）。
     pub async fn remove(&self, file_ids: &[String]) -> Result<usize> {
-        if file_ids.is_empty() { return Ok(0); }
+        if file_ids.is_empty() {
+            return Ok(0);
+        }
         let body = serde_json::json!({ "fileIds": file_ids });
         let data = self.call("/recyclebin/batchTrash", &body, "/").await?;
-        let task_id = data.get("taskId").or_else(|| data.get("taskInfo").and_then(|v| v.get("taskId")))
-            .and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let task_id = data
+            .get("taskId")
+            .or_else(|| data.get("taskInfo").and_then(|v| v.get("taskId")))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         self.wait_task(&task_id).await?;
         Ok(file_ids.len())
     }
 
+    /// 上传文件（小文件单分片；大文件按 100MB 分片）。
+    /// 返回 (fileId, mode)。
     pub async fn upload(&self, dir_id: &str, file_name: &str, data: &[u8]) -> Result<(String, String)> {
         let parent = if dir_id.is_empty() { "/" } else { dir_id };
         let mut hasher = Sha256::new();
@@ -281,7 +360,12 @@ impl MobileCloud {
         let hash = format!("{:x}", hasher.finalize());
         let size = data.len();
 
-        let part_size: usize = if size > 30 * 1024 * 1024 * 1024 { 512 * 1024 * 1024 } else { 100 * 1024 * 1024 };
+        // 分片策略（对齐 aether）：100MB/片，>30GB 用 512MB/片
+        let part_size: usize = if size > 30 * 1024 * 1024 * 1024 {
+            512 * 1024 * 1024
+        } else {
+            100 * 1024 * 1024
+        };
         let mut parts = Vec::new();
         let mut offset = 0usize;
         loop {
@@ -292,10 +376,16 @@ impl MobileCloud {
                 "parallelHashCtx": { "partOffset": offset },
             }));
             offset += psize;
-            if offset >= size { break; }
+            if offset >= size {
+                break;
+            }
         }
         if parts.is_empty() {
-            parts.push(serde_json::json!({ "partNumber": 1, "partSize": 0, "parallelHashCtx": { "partOffset": 0 } }));
+            parts.push(serde_json::json!({
+                "partNumber": 1,
+                "partSize": 0,
+                "parallelHashCtx": { "partOffset": 0 },
+            }));
         }
 
         let create_body = serde_json::json!({
@@ -316,28 +406,63 @@ impl MobileCloud {
             debug!("139 {} 秒传完成", file_name);
             return Ok((file_id, "rapid".into()));
         }
-        let upload_id = created.get("uploadId").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let upload_url = created.get("partInfos").and_then(|v| v.get(0))
-            .and_then(|v| v.get("uploadUrl")).and_then(|v| v.as_str()).unwrap_or("").to_string();
-        if upload_url.is_empty() { bail!("139 上传未拿到 uploadUrl（{}）", file_name); }
+        let upload_id = created
+            .get("uploadId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let upload_url = created
+            .get("partInfos")
+            .and_then(|v| v.get(0))
+            .and_then(|v| v.get("uploadUrl"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if upload_url.is_empty() {
+            bail!("139 上传未拿到 uploadUrl（{}）", file_name);
+        }
 
+        // 单分片直接 PUT（d139.mjs 路径）
         if parts.len() == 1 {
             let mut headers = HeaderMap::new();
             headers.insert(CONTENT_LENGTH, HeaderValue::from_str(&size.to_string())?);
             headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/octet-stream"));
-            let resp = self.client.put(&upload_url).headers(headers).body(data.to_vec()).send().await?;
-            if !resp.status().is_success() { bail!("139 OSS PUT 失败: HTTP {}", resp.status()); }
+            let resp = self
+                .client
+                .put(&upload_url)
+                .headers(headers)
+                .body(data.to_vec())
+                .send()
+                .await?;
+            if !resp.status().is_success() {
+                bail!("139 OSS PUT 失败: HTTP {}", resp.status());
+            }
         } else {
-            let part_urls: Vec<String> = created.get("partInfos").and_then(|v| v.as_array()).cloned().unwrap_or_default()
-                .iter().map(|p| p.get("uploadUrl").and_then(|v| v.as_str()).unwrap_or("").to_string()).collect();
+            // 多分片：每片用 partInfos 里的 uploadUrl 上传
+            let part_urls: Vec<String> = created
+                .get("partInfos")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .map(|p| p.get("uploadUrl").and_then(|v| v.as_str()).unwrap_or("").to_string())
+                .collect();
             for (i, p) in parts.iter().enumerate() {
                 let part_size = p.get("partSize").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-                let part_offset = p.get("parallelHashCtx").and_then(|v| v.get("partOffset")).and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                let part_offset = p
+                    .get("parallelHashCtx")
+                    .and_then(|v| v.get("partOffset"))
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0) as usize;
                 let url = part_urls.get(i).cloned().unwrap_or_default();
-                if url.is_empty() { bail!("139 分片 {} 未拿到 uploadUrl（{}）", i + 1, file_name); }
+                if url.is_empty() {
+                    bail!("139 分片 {} 未拿到 uploadUrl（{}）", i + 1, file_name);
+                }
                 let chunk = &data[part_offset..(part_offset + part_size).min(data.len())];
                 let resp = self.client.put(&url).body(chunk.to_vec()).send().await?;
-                if !resp.status().is_success() { bail!("139 分片 {} PUT 失败: HTTP {}", i + 1, resp.status()); }
+                if !resp.status().is_success() {
+                    bail!("139 分片 {} PUT 失败: HTTP {}", i + 1, resp.status());
+                }
             }
         }
 
@@ -352,11 +477,17 @@ impl MobileCloud {
         Ok((file_id, "oss".into()))
     }
 
+    /// 取下载直链。
     pub async fn direct_url(&self, file_id: &str) -> Result<String> {
         let body = serde_json::json!({ "fileId": file_id });
         let data = self.call("/file/getDownloadUrl", &body, "/").await?;
-        Ok(data.get("cdnUrl").or_else(|| data.get("url")).or_else(|| data.get("downloadUrl"))
-            .and_then(|v| v.as_str()).unwrap_or("").to_string())
+        let url = data
+            .get("cdnUrl")
+            .or_else(|| data.get("url"))
+            .or_else(|| data.get("downloadUrl"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        Ok(url.to_string())
     }
 }
 
@@ -380,6 +511,7 @@ mod tests {
 
     #[test]
     fn mcloud_sign_is_stable() {
+        // 相同输入必须产生相同签名（字符排序 + base64 + 双层 md5）
         let s1 = mcloud_sign("{\"a\":1}", "2026-01-01 00:00:00", "abcdefghijklmnop");
         let s2 = mcloud_sign("{\"a\":1}", "2026-01-01 00:00:00", "abcdefghijklmnop");
         assert_eq!(s1, s2);
