@@ -90,6 +90,7 @@ mod m20261014_000001_fix_page_status_index;
 mod m20261102_000001_add_generate_image_post_video;
 mod m20261106_000001_add_video_metadata_refresh_pending;
 mod m20261206_000001_add_external_last_full_scan_at;
+mod m20261211_000001_create_cloud_file_map;
 
 pub struct Migrator;
 
@@ -187,6 +188,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261102_000001_add_generate_image_post_video::Migration),
             Box::new(m20261106_000001_add_video_metadata_refresh_pending::Migration),
             Box::new(m20261206_000001_add_external_last_full_scan_at::Migration),
+            Box::new(m20261211_000001_create_cloud_file_map::Migration),
         ]
     }
 }
