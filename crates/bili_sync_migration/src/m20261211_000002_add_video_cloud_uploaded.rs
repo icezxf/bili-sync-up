@@ -38,7 +38,7 @@ async fn table_has_column(manager: &SchemaManager<'_>, table: &str, column: &str
         manager.get_database_backend(),
         format!("PRAGMA table_info('{}')", table),
     );
-    let rows = manager.query_all(stmt).await?;
+    let rows = sea_orm::ConnectionTrait::query_all(manager.get_connection(), stmt).await?;
     for row in rows {
         let name: Option<String> = row.try_get("", "name").ok();
         if name.as_deref() == Some(column) {
