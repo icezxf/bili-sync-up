@@ -3417,6 +3417,44 @@ pub async fn download_unprocessed_videos(
                                 tracing::warn!("发送数据库错误通知失败: {}", e);
                             }
                         });
+                    } else if completed {
+                        // 移动云盘(139)：下载完成且已入库后，异步上传整个视频目录到云盘，
+                        // 成功后清理本地文件并标记 cloud_uploaded（保留 DB 记录防止重复下载）。
+                        let video_id = match &model.id {
+                            sea_orm::ActiveValue::Set(v) | sea_orm::ActiveValue::Unchanged(v) => *v,
+                            _ => 0,
+                        };
+                        if video_id > 0 {
+                            let video_path = match &model.path {
+                                sea_orm::ActiveValue::Set(v) | sea_orm::ActiveValue::Unchanged(v) => Some(v.clone()),
+                                _ => None,
+                            };
+                            let upper_name = match &model.upper_name {
+                                sea_orm::ActiveValue::Set(v) | sea_orm::ActiveValue::Unchanged(v) => v.clone(),
+                                _ => "未知UP".to_string(),
+                            };
+                            if let Some(video_path) = video_path {
+                                let db = connection.clone();
+                                let cloud_enabled = crate::cloud_service::is_enabled(connection).await.unwrap_or(false);
+                                if cloud_enabled {
+                                    tokio::spawn(async move {
+                                        let rel_dir = format!("B站/{}", upper_name);
+                                        let dir = std::path::PathBuf::from(&video_path);
+                                        match crate::cloud_service::upload_video_and_cleanup(
+                                            &db, video_id, &dir, &rel_dir,
+                                        )
+                                        .await
+                                        {
+                                            Ok(n) => info!("[云盘] video_id={} 上传并清理完成（{} 文件）", video_id, n),
+                                            Err(e) => warn!(
+                                                "[云盘] video_id={} 上传失败（本地保留，下次重试）: {:#}",
+                                                video_id, e
+                                            ),
+                                        }
+                                    });
+                                }
+                            }
+                        }
                     }
                 }
                 Err(e) => {
