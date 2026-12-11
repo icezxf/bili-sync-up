@@ -75,6 +75,9 @@ use crate::api::handler::{
     clear_douyin_credentials,
     clear_tiktok_credentials,
     clear_youtube_credentials,
+    cloud_mobile_config,
+    cloud_mobile_status,
+    cloud_mobile_test,
     delete_video,
     delete_video_source,
     download_log_file,
@@ -285,6 +288,9 @@ pub async fn http_server(_database_connection: Arc<DatabaseConnection>) -> Resul
             put(update_video_source_keyword_filters).get(get_video_source_keyword_filters),
         )
         .route("/api/validate-regex", post(validate_regex_pattern))
+        .route("/api/cloud/mobile/status", get(cloud_mobile_status))
+        .route("/api/cloud/mobile/config", put(cloud_mobile_config))
+        .route("/api/cloud/mobile/test", post(cloud_mobile_test))
         .route("/api/ai-rename/clear-cache", post(clear_ai_rename_cache))
         .route("/api/ai-rename/clear-cache/{source_type}/{id}", post(clear_ai_rename_cache_for_source))
         .route("/api/{source_type}/{id}/ai-rename-history", post(ai_rename_history))
