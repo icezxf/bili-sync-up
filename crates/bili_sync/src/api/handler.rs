@@ -1204,6 +1204,7 @@ mod rename_tests {
             total_file_size_bytes: Set(None),
             skip_reason: Set(None),
             metadata_refresh_pending: Set(false),
+            cloud_uploaded: Set(false),
         }
         .insert(db.as_ref())
         .await
@@ -1586,6 +1587,7 @@ mod reset_path_tests {
             total_file_size_bytes: None,
             skip_reason: None,
             metadata_refresh_pending: false,
+            cloud_uploaded: false,
         }
     }
 
@@ -1995,6 +1997,7 @@ mod queue_sse_tests {
             total_file_size_bytes: Set(None),
             skip_reason: Set(None),
             metadata_refresh_pending: Set(false),
+            cloud_uploaded: Set(false),
         }
         .insert(db)
         .await
@@ -2048,6 +2051,7 @@ mod queue_sse_tests {
             total_file_size_bytes: Set(None),
             skip_reason: Set(None),
             metadata_refresh_pending: Set(false),
+            cloud_uploaded: Set(false),
         }
         .insert(db)
         .await
@@ -2178,6 +2182,7 @@ mod queue_sse_tests {
             total_file_size_bytes: Set(None),
             skip_reason: Set(None),
             metadata_refresh_pending: Set(false),
+            cloud_uploaded: Set(false),
         }
         .insert(db)
         .await

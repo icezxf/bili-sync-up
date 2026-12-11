@@ -17299,6 +17299,7 @@ mod tests {
             total_file_size_bytes: Set(None),
             skip_reason: Set(None),
             metadata_refresh_pending: Set(false),
+            cloud_uploaded: Set(false),
         }
         .insert(db)
         .await
@@ -18019,6 +18020,7 @@ mod tests {
                 "未达到设定的最低分辨率（最低 Quality720p，实际最高 Quality480p），已跳过下载".to_string(),
             )),
             metadata_refresh_pending: Set(false),
+            cloud_uploaded: Set(false),
         }
         .insert(&db)
         .await
@@ -18495,6 +18497,7 @@ mod tests {
             total_file_size_bytes: None,
             skip_reason: None,
             metadata_refresh_pending: false,
+            cloud_uploaded: false,
         };
 
         let resolved = resolve_final_video_path("/videos/new-path", "/videos/old-path", Some(&latest_video));
