@@ -169,6 +169,12 @@
 			icon: DatabaseIcon
 		},
 		{
+			id: 'mobile_cloud',
+			title: '移动云盘(139)',
+			description: '配置移动云盘上传与删除同步',
+			icon: SettingsIcon
+		},
+		{
 			id: 'quick_paths',
 			title: '快捷订阅路径模板',
 			description: '按平台和订阅类型配置添加源时的默认保存路径',
@@ -436,6 +442,15 @@
 	let credentialRefreshForceTesting = false;
 	let credentialRefreshTestResult: CredentialRefreshTestResponse | null = null;
 	let currentUser: UserInfo | null = null;
+
+	// 移动云盘(139) 配置
+	let mobileCloudAuth = '';
+	let mobileCloudEnabled = false;
+	let mobileCloudRoot = '';
+	let mobileCloudConfigured = false;
+	let mobileCloudSaving = false;
+	let mobileCloudTesting = false;
+	let mobileCloudTestResult = '';
 
 	// UP主投稿风控配置
 	let largeSubmissionThreshold = 100;
@@ -800,7 +815,63 @@
 		await loadNotificationStatus();
 		// 加载推送通知配置
 		await loadNotificationConfig();
+		// 加载移动云盘配置状态
+		await loadMobileCloudStatus();
 	});
+
+	async function loadMobileCloudStatus() {
+		const response = await runRequest(() => api.getCloudMobileStatus(), {
+			context: '加载移动云盘配置失败'
+		});
+		if (!response) return;
+		const data = response.data as {
+			configured?: boolean;
+			enabled?: boolean;
+			remote_root?: string;
+		};
+		mobileCloudConfigured = data.configured ?? false;
+		mobileCloudEnabled = data.enabled ?? false;
+		mobileCloudRoot = data.remote_root ?? '';
+	}
+
+	async function handleSaveMobileCloud() {
+		mobileCloudSaving = true;
+		try {
+			const params: { auth?: string; enabled: boolean; remote_root: string } = {
+				enabled: mobileCloudEnabled,
+				remote_root: mobileCloudRoot
+			};
+			if (mobileCloudAuth.trim()) params.auth = mobileCloudAuth.trim();
+			const response = await api.updateCloudMobileConfig(params);
+			if (response.data) {
+				toast.success('移动云盘配置已保存');
+				mobileCloudConfigured = true;
+				mobileCloudAuth = '';
+			}
+		} catch (e) {
+			toast.error('保存移动云盘配置失败', { description: String(e) });
+		} finally {
+			mobileCloudSaving = false;
+		}
+	}
+
+	async function handleTestMobileCloud() {
+		mobileCloudTesting = true;
+		mobileCloudTestResult = '';
+		try {
+			const response = await api.testCloudMobile();
+			if (response.data) {
+				const data = response.data as { count?: number };
+				mobileCloudTestResult = `连接成功，根目录共 ${data.count ?? 0} 项`;
+				toast.success('移动云盘连接正常');
+			}
+		} catch (e) {
+			mobileCloudTestResult = `连接失败: ${String(e)}`;
+			toast.error('移动云盘连接失败');
+		} finally {
+			mobileCloudTesting = false;
+		}
+	}
 
 	async function loadConfig() {
 		const response = await runRequest(() => api.getConfig(), {
@@ -6121,3 +6192,82 @@
 		</AlertDialog.Footer>
 	</AlertDialog.Content>
 </AlertDialog.Root>
+
+<!-- 移动云盘(139)设置抽屉 -->
+<ResponsiveSheet
+	open={openSheet === 'mobile_cloud'}
+	onOpenChange={(open) => {
+		if (!open) {
+			openSheet = null;
+			mobileCloudAuth = '';
+		}
+	}}
+	title="移动云盘(139)"
+	description="配置移动云盘上传与删除同步"
+	titleTooltip={getSettingTooltip('mobile_cloud')}
+	{isMobile}
+>
+	<div class="flex flex-col {isMobile ? 'h-[calc(90vh-8rem)]' : 'h-[calc(100vh-12rem)]'}">
+		<div class="min-h-0 flex-1 space-y-6 overflow-y-auto {isMobile ? 'px-4 py-4' : 'px-6 py-6'}">
+			<div class="text-muted-foreground space-y-1 text-sm">
+				<p>
+					配置后可将下载的视频上传到中国移动云盘（139）。凭据可在移动云盘网页端获取，格式为
+					base64(pc:手机号:token)。
+				</p>
+				<p class="text-xs">当前状态：{mobileCloudConfigured ? '已配置凭据' : '未配置凭据'}</p>
+			</div>
+
+			<div class="space-y-2">
+				<Label for="mobile-cloud-auth">Authorization 凭据</Label>
+				<Input
+					id="mobile-cloud-auth"
+					type="password"
+					bind:value={mobileCloudAuth}
+					placeholder={mobileCloudConfigured
+						? '已配置，留空则不修改'
+						: 'base64(pc:手机号:token)，可带 Basic 前缀'}
+				/>
+				<p class="text-muted-foreground text-xs">留空表示不修改已保存的凭据。保存前会校验格式。</p>
+			</div>
+
+			<div class="space-y-2">
+				<Label for="mobile-cloud-root">云盘根目录</Label>
+				<Input
+					id="mobile-cloud-root"
+					bind:value={mobileCloudRoot}
+					placeholder="例如：BiliSync（留空则云盘根目录）"
+				/>
+				<p class="text-muted-foreground text-xs">上传文件将放到此目录下，目录不存在会自动创建。</p>
+			</div>
+
+			<label class="flex items-center gap-2 text-sm">
+				<input
+					type="checkbox"
+					bind:checked={mobileCloudEnabled}
+					class="h-4 w-4 rounded border-gray-300"
+				/>
+				<span>启用移动云盘同步（下载后上传、删除时同步删云盘）</span>
+			</label>
+
+			<div class="space-y-2">
+				<Button
+					variant="outline"
+					onclick={handleTestMobileCloud}
+					disabled={mobileCloudTesting || !mobileCloudConfigured}
+				>
+					{mobileCloudTesting ? '测试中...' : '测试连接（列根目录）'}
+				</Button>
+				{#if mobileCloudTestResult}
+					<p class="text-muted-foreground text-xs">{mobileCloudTestResult}</p>
+				{/if}
+			</div>
+		</div>
+
+		<SheetFooter class="flex justify-end gap-3 pt-4">
+			<Button variant="ghost" onclick={() => (openSheet = null)}>取消</Button>
+			<Button onclick={handleSaveMobileCloud} disabled={mobileCloudSaving}>
+				{mobileCloudSaving ? '保存中...' : '保存配置'}
+			</Button>
+		</SheetFooter>
+	</div>
+</ResponsiveSheet>
