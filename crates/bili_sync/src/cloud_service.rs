@@ -2,6 +2,9 @@
 //!
 //! 配置存在 config_items（key: `mobile139_auth` / `mobile139_enabled` / `mobile139_remote_root`），
 //! 映射存在 cloud_file_map 表。所有操作围绕移动云盘(139)客户端。
+//!
+//! 注：上传/删除辅助函数将在下载与删除流程接入后调用，未接入前允许 dead_code。
+#![allow(dead_code)]
 
 use std::path::Path;
 
