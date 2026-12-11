@@ -986,6 +986,23 @@ class ApiClient {
 		return this.get<ConfigResponse>('/config');
 	}
 
+	// ==================== 移动云盘(139) 配置 ====================
+	async getCloudMobileStatus(): Promise<ApiResponse<Record<string, unknown>>> {
+		return this.get<Record<string, unknown>>('/cloud/mobile/status');
+	}
+
+	async updateCloudMobileConfig(params: {
+		auth?: string;
+		enabled?: boolean;
+		remote_root?: string;
+	}): Promise<ApiResponse<Record<string, unknown>>> {
+		return this.put<Record<string, unknown>>('/cloud/mobile/config', params);
+	}
+
+	async testCloudMobile(): Promise<ApiResponse<Record<string, unknown>>> {
+		return this.post<Record<string, unknown>>('/cloud/mobile/test');
+	}
+
 	/**
 	 * 更新配置
 	 * @param params 配置参数
@@ -1610,6 +1627,12 @@ export const api = {
 	 * 获取配置
 	 */
 	getConfig: () => apiClient.getConfig(),
+
+	/** 移动云盘(139) 配置 */
+	getCloudMobileStatus: () => apiClient.getCloudMobileStatus(),
+	updateCloudMobileConfig: (params: { auth?: string; enabled?: boolean; remote_root?: string }) =>
+		apiClient.updateCloudMobileConfig(params),
+	testCloudMobile: () => apiClient.testCloudMobile(),
 
 	/**
 	 * 更新配置
