@@ -9,10 +9,13 @@
 //! - 移动/删除目标必须是目录 fileId，传路径报 04000010
 //! - 移动/删除是异步任务，需轮询 /task/get 到 status=Succeed
 //! - 上传收尾 /file/complete 必须带 contentHashAlgorithm: 'SHA256'
+//!
+//! 注：客户端能力已实现，接入下载/删除流程分阶段进行，未接入前允许 dead_code。
+#![allow(dead_code)]
 
 use std::time::Duration;
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{bail, Context, Result};
 use base64::Engine;
 use reqwest::header::{HeaderMap, HeaderValue, CONTENT_LENGTH, CONTENT_TYPE};
 use reqwest::Client;
