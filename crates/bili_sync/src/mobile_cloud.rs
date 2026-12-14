@@ -42,7 +42,7 @@ pub fn phone_from_auth(auth: &str) -> Result<String> {
 }
 
 /// 模拟 JS encodeURIComponent + Go QueryEscape 的差异（对齐 d139.mjs 的 goEscape）。
-fn go_escape(s: &str) -> String {
+pub(crate) fn go_escape(s: &str) -> String {
     let mut out = String::new();
     for &b in s.as_bytes() {
         match b {
@@ -55,11 +55,11 @@ fn go_escape(s: &str) -> String {
     out
 }
 
-fn md5_hex(s: &str) -> String {
+pub(crate) fn md5_hex(s: &str) -> String {
     format!("{:x}", md5::compute(s.as_bytes()))
 }
 
-fn random_str(n: usize) -> String {
+pub(crate) fn random_str(n: usize) -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
     const CH: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     let seed = SystemTime::now()
