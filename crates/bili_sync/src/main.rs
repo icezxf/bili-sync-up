@@ -24,6 +24,7 @@ mod initialization;
 mod manga_download;
 mod manga_reader;
 mod mobile_cloud;
+mod mobile_qr;
 mod task;
 mod tiktok;
 mod tiktok_impersonate;
