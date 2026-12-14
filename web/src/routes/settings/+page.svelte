@@ -40,7 +40,8 @@
 		Music2Icon,
 		FolderTreeIcon
 	} from 'lucide-svelte';
-	import { onMount } from 'svelte';
+	import { onMount, onDestroy } from 'svelte';
+	import QRCode from 'qrcode';
 	import { toast } from 'svelte-sonner';
 	import { theme, setTheme } from '$lib/stores/theme';
 	import { runRequest } from '$lib/utils/request.js';
@@ -451,6 +452,10 @@
 	let mobileCloudSaving = false;
 	let mobileCloudTesting = false;
 	let mobileCloudTestResult = '';
+	let mobileCloudQrUrl = '';
+	let mobileCloudQrToken = '';
+	let mobileCloudQrStatus = '';
+	let mobileCloudQrPolling = false;
 
 	// UP主投稿风控配置
 	let largeSubmissionThreshold = 100;
@@ -852,6 +857,53 @@
 			toast.error('保存移动云盘配置失败', { description: String(e) });
 		} finally {
 			mobileCloudSaving = false;
+		}
+	}
+
+	let mobileCloudQrTimer: ReturnType<typeof setInterval> | null = null;
+
+	onDestroy(() => {
+		if (mobileCloudQrTimer) clearInterval(mobileCloudQrTimer);
+	});
+
+	async function startMobileCloudQr() {
+		mobileCloudQrStatus = '正在生成二维码...';
+		mobileCloudQrUrl = '';
+		try {
+			const response = await api.cloudMobileQrStart();
+			const data = response.data as { token?: string; qr_url?: string; expires_in?: number };
+			if (!data.token || !data.qr_url) throw new Error('生成扫码会话失败');
+			mobileCloudQrToken = data.token;
+			mobileCloudQrUrl = await QRCode.toDataURL(data.qr_url, { width: 220, margin: 1 });
+			mobileCloudQrStatus = '请用移动云盘 App 扫码并在手机上确认';
+			if (mobileCloudQrTimer) clearInterval(mobileCloudQrTimer);
+			mobileCloudQrTimer = setInterval(pollMobileCloudQr, 2000);
+		} catch (e) {
+			mobileCloudQrStatus = `生成二维码失败: ${String(e)}`;
+		}
+	}
+
+	async function pollMobileCloudQr() {
+		if (!mobileCloudQrToken || mobileCloudQrPolling) return;
+		mobileCloudQrPolling = true;
+		try {
+			const response = await api.cloudMobileQrPoll(mobileCloudQrToken);
+			const data = response.data as { status?: string; message?: string };
+			mobileCloudQrStatus = data.message ?? '';
+			if (data.status === 'success') {
+				if (mobileCloudQrTimer) clearInterval(mobileCloudQrTimer);
+				mobileCloudQrTimer = null;
+				mobileCloudQrUrl = '';
+				toast.success('移动云盘登录成功');
+				await loadMobileCloudStatus();
+			} else if (data.status === 'expired' || data.status === 'failed') {
+				if (mobileCloudQrTimer) clearInterval(mobileCloudQrTimer);
+				mobileCloudQrTimer = null;
+			}
+		} catch {
+			// 轮询期间网络抖动，继续下次
+		} finally {
+			mobileCloudQrPolling = false;
 		}
 	}
 
@@ -6217,8 +6269,27 @@
 				<p class="text-xs">当前状态：{mobileCloudConfigured ? '已配置凭据' : '未配置凭据'}</p>
 			</div>
 
+			<!-- 扫码登录 -->
+			<div class="rounded-lg border p-4 space-y-3">
+				<div class="font-medium text-sm">扫码登录（推荐）</div>
+				<p class="text-muted-foreground text-xs">
+					用移动云盘 App 扫码授权，成功后自动保存凭据，无需手动填写。
+				</p>
+				{#if mobileCloudQrUrl}
+					<div class="flex justify-center">
+						<img src={mobileCloudQrUrl} alt="移动云盘登录二维码" class="rounded border" />
+					</div>
+				{/if}
+				{#if mobileCloudQrStatus}
+					<p class="text-muted-foreground text-xs text-center">{mobileCloudQrStatus}</p>
+				{/if}
+				<Button variant="outline" onclick={startMobileCloudQr} class="w-full">
+					{mobileCloudQrUrl ? '重新生成二维码' : '生成登录二维码'}
+				</Button>
+			</div>
+
 			<div class="space-y-2">
-				<Label for="mobile-cloud-auth">Authorization 凭据</Label>
+				<Label for="mobile-cloud-auth">Authorization 凭据（手动，可选）</Label>
 				<Input
 					id="mobile-cloud-auth"
 					type="password"
