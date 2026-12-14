@@ -35,6 +35,7 @@ futures = { workspace = true }
 handlebars = { workspace = true }
 hex = { workspace = true }
 html-escape = { workspace = true }
+image = { workspace = true }
 # indicatif = "0.17.11" # 已移除：未使用
 lazy_static = "1.5.0"
 leaky-bucket = { workspace = true }
