@@ -24008,6 +24008,38 @@ pub async fn ai_rename_history(
     }))
 }
 
+// ==================== 移动云盘(139) 扫码登录 API ====================
+
+/// 发起扫码：返回二维码 URL 和 session token
+pub async fn cloud_mobile_qr_start() -> Result<ApiResponse<serde_json::Value>, ApiError> {
+    let data = crate::mobile_qr::qr_start().map_err(|e| ApiError::from(anyhow!("生成扫码会话失败: {}", e)))?;
+    Ok(ApiResponse::ok(data))
+}
+
+/// 轮询扫码状态
+pub async fn cloud_mobile_qr_poll(
+    axum::Json(params): axum::Json<serde_json::Value>,
+) -> Result<ApiResponse<serde_json::Value>, ApiError> {
+    let token = params.get("token").and_then(|v| v.as_str()).unwrap_or("");
+    if token.is_empty() {
+        return Err(ApiError::from(anyhow!("缺少 token")));
+    }
+    let result = crate::mobile_qr::qr_poll(token)
+        .await
+        .map_err(|e| ApiError::from(anyhow!("轮询扫码失败: {}", e)))?;
+    // 扫码成功时把 authorization 直接写入配置
+    if result.get("status").and_then(|v| v.as_str()) == Some("success") {
+        if let Some(auth) = result.get("authorization").and_then(|v| v.as_str()) {
+            if let Some(db) = crate::database::get_global_db() {
+                if let Err(e) = crate::cloud_service::set_auth(db.as_ref(), auth).await {
+                    warn!("扫码成功后保存凭据失败: {}", e);
+                }
+            }
+        }
+    }
+    Ok(ApiResponse::ok(result))
+}
+
 // ==================== 移动云盘(139) 配置与测试 API ====================
 
 /// 查看移动云盘配置状态
