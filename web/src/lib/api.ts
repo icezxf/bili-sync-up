@@ -987,6 +987,14 @@ class ApiClient {
 	}
 
 	// ==================== 移动云盘(139) 配置 ====================
+	async cloudMobileQrStart(): Promise<ApiResponse<Record<string, unknown>>> {
+		return this.post<Record<string, unknown>>('/cloud/mobile/qr-start');
+	}
+
+	async cloudMobileQrPoll(token: string): Promise<ApiResponse<Record<string, unknown>>> {
+		return this.post<Record<string, unknown>>('/cloud/mobile/qr-poll', { token });
+	}
+
 	async getCloudMobileStatus(): Promise<ApiResponse<Record<string, unknown>>> {
 		return this.get<Record<string, unknown>>('/cloud/mobile/status');
 	}
@@ -1629,6 +1637,8 @@ export const api = {
 	getConfig: () => apiClient.getConfig(),
 
 	/** 移动云盘(139) 配置 */
+	cloudMobileQrStart: () => apiClient.cloudMobileQrStart(),
+	cloudMobileQrPoll: (token: string) => apiClient.cloudMobileQrPoll(token),
 	getCloudMobileStatus: () => apiClient.getCloudMobileStatus(),
 	updateCloudMobileConfig: (params: { auth?: string; enabled?: boolean; remote_root?: string }) =>
 		apiClient.updateCloudMobileConfig(params),
