@@ -11,14 +11,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use aes::cipher::block_padding::Pkcs7;
 use aes::cipher::{BlockDecryptMut, BlockEncryptMut, KeyIvInit};
-use anyhow::{bail, Context, Result};
+use anyhow::Result;
 use base64::Engine;
-use md5::compute as md5_compute;
 use reqwest::header::{HeaderMap, HeaderValue};
 use reqwest::Client;
 use serde_json::Value;
 use sha1::{Digest as Sha1Digest, Sha1};
-use tracing::{debug, warn};
 
 use crate::mobile_cloud::{go_escape, md5_hex, random_str};
 
@@ -36,7 +34,7 @@ const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 C
 
 type Aes256CbcEnc = cbc::Encryptor<aes::Aes256>;
 type Aes256CbcDec = cbc::Decryptor<aes::Aes256>;
-type Aes128EcbDec = aes::cipher::EcbDec<aes::Aes128>;
+type Aes128EcbDec = ecb::Decryptor<aes::Aes128>;
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct QrSession {
@@ -250,11 +248,8 @@ pub async fn qr_poll(token: &str) -> Result<serde_json::Value> {
         arr
     };
     let cipher = Aes256CbcEnc::new_from_slices(QR_TRANSPORT_KEY, &iv)?;
-    let mut buf = plain.as_bytes().to_vec();
-    // PKCS#7 padding
-    let pad = 16 - (buf.len() % 16);
-    buf.extend(std::iter::repeat(pad as u8).take(pad));
-    let encrypted = cipher.encrypt_padded_vec_mut::<Pkcs7>(&buf)?;
+    // encrypt_padded_vec_mut 会自动做 PKCS#7 padding
+    let encrypted = cipher.encrypt_padded_vec_mut::<Pkcs7>(plain.as_bytes());
     let mut payload = iv.to_vec();
     payload.extend_from_slice(&encrypted);
     let b64 = base64::engine::general_purpose::STANDARD.encode(&payload);
