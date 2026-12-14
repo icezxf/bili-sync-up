@@ -43,6 +43,7 @@ futures = "0.3.31"
 handlebars = "6.3.2"
 hex = "0.4.3"
 html-escape = "0.2.13"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 leaky-bucket = "1.1.2"
 md5 = "0.7.0"
 memchr = "2.7.4"
