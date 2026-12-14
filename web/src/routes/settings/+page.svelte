@@ -6270,8 +6270,8 @@
 			</div>
 
 			<!-- 扫码登录 -->
-			<div class="rounded-lg border p-4 space-y-3">
-				<div class="font-medium text-sm">扫码登录（推荐）</div>
+			<div class="space-y-3 rounded-lg border p-4">
+				<div class="text-sm font-medium">扫码登录（推荐）</div>
 				<p class="text-muted-foreground text-xs">
 					用移动云盘 App 扫码授权，成功后自动保存凭据，无需手动填写。
 				</p>
@@ -6281,7 +6281,7 @@
 					</div>
 				{/if}
 				{#if mobileCloudQrStatus}
-					<p class="text-muted-foreground text-xs text-center">{mobileCloudQrStatus}</p>
+					<p class="text-muted-foreground text-center text-xs">{mobileCloudQrStatus}</p>
 				{/if}
 				<Button variant="outline" onclick={startMobileCloudQr} class="w-full">
 					{mobileCloudQrUrl ? '重新生成二维码' : '生成登录二维码'}
