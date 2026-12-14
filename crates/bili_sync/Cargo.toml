@@ -10,6 +10,7 @@ readme = "../../README.md"
 build = "build.rs"
 
 [dependencies]
+aes = { workspace = true }
 anyhow = { workspace = true }
 arc-swap = { workspace = true }
 async-stream = { workspace = true }
@@ -19,6 +20,7 @@ base64 = { workspace = true }
 axum = { workspace = true }
 bili_sync_entity = { workspace = true }
 bili_sync_migration = { workspace = true }
+cbc = { workspace = true }
 chrono = { workspace = true }
 clap = { workspace = true }
 cookie = { workspace = true }
@@ -50,6 +52,7 @@ rust-embed = { workspace = true }
 sea-orm = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha1 = { workspace = true }
 sha2 = { workspace = true }
 sha3 = { workspace = true }
 sm3 = { workspace = true }
