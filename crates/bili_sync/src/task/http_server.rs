@@ -76,6 +76,8 @@ use crate::api::handler::{
     clear_tiktok_credentials,
     clear_youtube_credentials,
     cloud_mobile_config,
+    cloud_mobile_qr_poll,
+    cloud_mobile_qr_start,
     cloud_mobile_status,
     cloud_mobile_test,
     delete_video,
@@ -291,6 +293,8 @@ pub async fn http_server(_database_connection: Arc<DatabaseConnection>) -> Resul
         .route("/api/cloud/mobile/status", get(cloud_mobile_status))
         .route("/api/cloud/mobile/config", put(cloud_mobile_config))
         .route("/api/cloud/mobile/test", post(cloud_mobile_test))
+        .route("/api/cloud/mobile/qr-start", post(cloud_mobile_qr_start))
+        .route("/api/cloud/mobile/qr-poll", post(cloud_mobile_qr_poll))
         .route("/api/ai-rename/clear-cache", post(clear_ai_rename_cache))
         .route("/api/ai-rename/clear-cache/{source_type}/{id}", post(clear_ai_rename_cache_for_source))
         .route("/api/{source_type}/{id}/ai-rename-history", post(ai_rename_history))
