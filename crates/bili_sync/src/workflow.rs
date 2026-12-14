@@ -1402,6 +1402,40 @@ pub async fn process_video_source(
             warn!("批量 AI 重命名失败: {:#}", e);
         }
 
+        // 移动云盘(139)：AI 重命名完成后，统一上传本源所有"已下载但未上传"的视频。
+        // 必须在 AI 重命名之后执行，确保上传的是最终命名/路径的文件。
+        if crate::cloud_service::is_enabled(connection).await.unwrap_or(false) {
+            use crate::adapter::VideoSource as _;
+            let source_root = video_source.path().to_path_buf();
+            let pending: Vec<video::Model> = match video::Entity::find()
+                .filter(video_source.filter_expr())
+                .filter(video::Column::Deleted.eq(0))
+                .filter(video::Column::CloudUploaded.eq(false))
+                .all(connection)
+                .await
+            {
+                Ok(v) => v,
+                Err(e) => {
+                    warn!("[云盘] 查询待上传视频失败: {:#}", e);
+                    Vec::new()
+                }
+            };
+            for v in &pending {
+                // 只处理本轮确实下载完成（有有效 page 路径）的视频
+                let has_downloaded = page::Entity::find()
+                    .filter(page::Column::VideoId.eq(v.id))
+                    .filter(page::Column::Path.is_not_null())
+                    .count(connection)
+                    .await
+                    .unwrap_or(0)
+                    > 0;
+                if !has_downloaded {
+                    continue;
+                }
+                let _ = crate::cloud_service::upload_video_from_source(connection, v, &source_root).await;
+            }
+        }
+
         // 注意：一致性检查已移除
         // 批量处理模式下，所有文件在同一会话中统一命名，天然保证一致性
         // 额外的一致性检查反而可能产生误判（如将含有详细信息的文件名错误地"简化"）
@@ -3417,44 +3451,6 @@ pub async fn download_unprocessed_videos(
                                 tracing::warn!("发送数据库错误通知失败: {}", e);
                             }
                         });
-                    } else if completed {
-                        // 移动云盘(139)：下载完成且已入库后，异步上传整个视频目录到云盘，
-                        // 成功后清理本地文件并标记 cloud_uploaded（保留 DB 记录防止重复下载）。
-                        let video_id = match &model.id {
-                            sea_orm::ActiveValue::Set(v) | sea_orm::ActiveValue::Unchanged(v) => *v,
-                            _ => 0,
-                        };
-                        if video_id > 0 {
-                            let video_path = match &model.path {
-                                sea_orm::ActiveValue::Set(v) | sea_orm::ActiveValue::Unchanged(v) => Some(v.clone()),
-                                _ => None,
-                            };
-                            let upper_name = match &model.upper_name {
-                                sea_orm::ActiveValue::Set(v) | sea_orm::ActiveValue::Unchanged(v) => v.clone(),
-                                _ => "未知UP".to_string(),
-                            };
-                            if let Some(video_path) = video_path {
-                                let db = connection.clone();
-                                let cloud_enabled = crate::cloud_service::is_enabled(connection).await.unwrap_or(false);
-                                if cloud_enabled {
-                                    tokio::spawn(async move {
-                                        let rel_dir = format!("B站/{}", upper_name);
-                                        let dir = std::path::PathBuf::from(&video_path);
-                                        match crate::cloud_service::upload_video_and_cleanup(
-                                            &db, video_id, &dir, &rel_dir,
-                                        )
-                                        .await
-                                        {
-                                            Ok(n) => info!("[云盘] video_id={} 上传并清理完成（{} 文件）", video_id, n),
-                                            Err(e) => warn!(
-                                                "[云盘] video_id={} 上传失败（本地保留，下次重试）: {:#}",
-                                                video_id, e
-                                            ),
-                                        }
-                                    });
-                                }
-                            }
-                        }
                     }
                 }
                 Err(e) => {
