@@ -112,17 +112,6 @@ fn qr_sign(plain: &str, ts: &str, rand: &str) -> String {
     hash.to_uppercase()
 }
 
-fn pkcs7_unpad(mut data: Vec<u8>) -> Vec<u8> {
-    if let Some(&n) = data.last() {
-        let n = n as usize;
-        if n > 0 && n <= 16 && n <= data.len() {
-            let len = data.len() - n;
-            data.truncate(len);
-        }
-    }
-    data
-}
-
 /// AES-256-CBC 解密传输层：前 16 字节 IV + 密文。
 fn decrypt_transport(text: &str) -> Option<String> {
     let s = text.trim().trim_matches('"');
