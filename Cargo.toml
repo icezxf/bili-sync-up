@@ -18,6 +18,7 @@ bili_sync_migration = { path = "crates/bili_sync_migration" }
 # Build script dependencies
 # walkdir = "2.4.0" # 已移除：未使用
 
+aes = "0.8"
 anyhow = { version = "1.0.98", features = ["backtrace"] }
 arc-swap = { version = "1.7.1", features = ["serde"] }
 assert_matches = "1.5.0"
@@ -27,6 +28,7 @@ async-trait = "0.1.88"
 axum = { version = "0.8.4", features = ["macros", "ws", "multipart"] }
 base64 = "0.22.1"
 built = { version = "0.7.7", features = ["chrono"] }
+cbc = { version = "0.1", features = ["alloc"] }
 chrono = { version = "0.4.41", features = ["serde"] }
 clap = { version = "4.5.38", features = ["env", "string"] }
 cookie = "0.18.1"
@@ -68,6 +70,7 @@ sea-orm = { version = "1.1.11", features = [
     "sqlx-sqlite",
 ] }
 sea-orm-migration = { version = "1.1.11", features = ["runtime-tokio", "sqlx-sqlite"] }
+sha1 = "0.10"
 sha2 = "0.10.8"
 sha3 = "0.10.8"
 sm3 = "0.4.2"
