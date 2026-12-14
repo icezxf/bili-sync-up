@@ -8956,6 +8956,13 @@ pub async fn fetch_page_poster(
     if let Some(fanart_path) = fanart_path {
         ensure_parent_dir_for_file(&fanart_path).await?;
         fs::copy(&poster_path, &fanart_path).await?;
+
+        // 为普通视频生成竖版 poster.jpg：把横版 fanart 左右压缩成 2:3，
+        // 不裁切、保留全部画面内容（媒体库可识别为海报）。
+        let poster_jpg = fanart_path.parent().unwrap_or(fanart_path.as_path()).join("poster.jpg");
+        if let Err(e) = crate::utils::image_process::generate_poster_from_fanart(&fanart_path, &poster_jpg) {
+            warn!("生成竖版 poster.jpg 失败: {} - {:#}", fanart_path.display(), e);
+        }
     }
     Ok(ExecutionStatus::Succeeded)
 }
