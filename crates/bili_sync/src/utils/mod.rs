@@ -9,6 +9,7 @@ pub mod deepseek_web;
 pub mod file_logger;
 pub mod filenamify;
 pub mod format_arg;
+pub mod image_process;
 pub mod keyword_filter;
 pub mod live_updates;
 pub mod media_cleanup;
