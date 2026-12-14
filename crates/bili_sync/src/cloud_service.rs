@@ -6,12 +6,12 @@
 //! 注：上传/删除辅助函数将在下载与删除流程接入后调用，未接入前允许 dead_code。
 #![allow(dead_code)]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use bili_sync_entity::{cloud_file_map, config_item};
+use bili_sync_entity::{cloud_file_map, config_item, video};
 use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::mobile_cloud::MobileCloud;
 use crate::utils::time_format::now_standard_string;
@@ -315,4 +315,51 @@ pub async fn delete_video_cloud_files(conn: &DatabaseConnection, video_id: i32) 
         .await?;
     info!("已删除 video_id={} 的 {} 个云盘文件", video_id, ids.len());
     Ok(ids.len())
+}
+
+/// 上传一个已完成的视频：相对云盘目录由 video.path 相对 source_root 计算，
+/// 这样本地的目录结构（含 AI 重命名后的名字）会原样映射到云盘。
+/// 返回上传的文件数；未启用或已上传时返回 0。
+pub async fn upload_video_from_source(
+    conn: &DatabaseConnection,
+    video: &video::Model,
+    source_root: &Path,
+) -> Result<usize> {
+    if !is_enabled(conn).await? {
+        return Ok(0);
+    }
+    if video.cloud_uploaded {
+        return Ok(0);
+    }
+    if video.deleted == 1 {
+        return Ok(0);
+    }
+    let video_dir = PathBuf::from(&video.path);
+    if !video_dir.exists() || !video_dir.is_dir() {
+        // 本地已无目录（可能已上传过但标记丢失），只补标记，避免反复尝试
+        debug!("视频目录不存在，跳过上传: {} ({})", video.name, video_dir.display());
+        return Ok(0);
+    }
+
+    // 计算相对源根目录的路径作为云盘目录（保留本地结构）
+    let rel_dir = video_dir
+        .strip_prefix(source_root)
+        .unwrap_or(&video_dir)
+        .to_string_lossy()
+        .replace('\\', "/");
+    let rel_dir = if rel_dir.is_empty() { "." } else { &rel_dir };
+
+    match upload_video_and_cleanup(conn, video.id, &video_dir, rel_dir).await {
+        Ok(n) => {
+            info!(
+                "[云盘] 视频「{}」上传并清理完成（{} 文件，目录 {}）",
+                video.name, n, rel_dir
+            );
+            Ok(n)
+        }
+        Err(e) => {
+            warn!("[云盘] 视频「{}」上传失败（本地保留，下次重试）: {:#}", video.name, e);
+            Ok(0)
+        }
+    }
 }
