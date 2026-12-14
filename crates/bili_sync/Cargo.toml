@@ -27,6 +27,7 @@ cookie = { workspace = true }
 cow-utils = { workspace = true }
 dashmap = { workspace = true }
 dirs = { workspace = true }
+ecb = { workspace = true }
 enum_dispatch = { workspace = true }
 float-ord = { workspace = true }
 futures = { workspace = true }
