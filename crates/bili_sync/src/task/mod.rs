@@ -847,15 +847,19 @@ pub(crate) async fn delete_video_internal(db: Arc<DatabaseConnection>, video_id:
 
     if deleted_files > 0 {
         info!("已删除 {} 个视频文件", deleted_files);
+    } else {
+        debug!("未找到需要删除的文件，视频ID: {}", video_id);
+    }
 
-        // 检查视频文件夹是否为空，如果为空则删除文件夹
+    // 删除空的视频目录：云盘模式下本地文件已在上传后清理（deleted_files=0），
+    // 但空目录仍可能残留，因此无论是否删过本地文件都尝试清理 video.path。
+    {
         let normalized_video_path = normalize_file_path_task(&video.path);
         let video_path = std::path::Path::new(&normalized_video_path);
         if video_path.exists() {
             match tokio::fs::read_dir(&normalized_video_path).await {
                 Ok(mut entries) => {
                     if entries.next_entry().await.unwrap_or(None).is_none() {
-                        // 文件夹为空，删除它
                         if let Err(e) = std::fs::remove_dir(&normalized_video_path) {
                             warn!("删除空文件夹失败: {} - {}", normalized_video_path, e);
                         } else {
@@ -868,8 +872,6 @@ pub(crate) async fn delete_video_internal(db: Arc<DatabaseConnection>, video_id:
                 }
             }
         }
-    } else {
-        debug!("未找到需要删除的文件，视频ID: {}", video_id);
     }
 
     // 在软删除video之前，先删除page表记录
