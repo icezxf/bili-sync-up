@@ -10,7 +10,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use aes::cipher::block_padding::Pkcs7;
-use aes::cipher::{BlockDecryptMut, BlockEncryptMut, KeyIvInit};
+use aes::cipher::{BlockDecryptMut, BlockEncryptMut, KeyInit, KeyIvInit};
 use anyhow::Result;
 use base64::Engine;
 use reqwest::header::{HeaderMap, HeaderValue};
@@ -147,7 +147,7 @@ fn decrypt_data_ecb(hex_str: &str) -> Option<String> {
     if bytes.is_empty() || bytes.len() % 16 != 0 {
         return None;
     }
-    let cipher = Aes128EcbDec::new_from_slices(QR_DATA_KEY).ok()?;
+    let cipher = Aes128EcbDec::new_from_slice(QR_DATA_KEY).ok()?;
     let plain = cipher.decrypt_padded_vec_mut::<Pkcs7>(&bytes).ok()?;
     String::from_utf8(plain).ok()
 }
