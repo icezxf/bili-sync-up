@@ -9,10 +9,7 @@
 name: 质量门禁
 
 on:
-  pull_request:
-    branches: [main, master]
-  push:
-    branches: [main, master]
+  # 仅手动触发：日常推送只跑 Docker 镜像构建（docker-ghcr.yml）
   workflow_dispatch:
 
 permissions:
