@@ -1146,6 +1146,42 @@ impl NotificationClient {
         }
     }
 
+    /// 发送云盘变化汇总通知（每轮扫描一次），使用指定的标题与内容。
+    /// 与扫描完成通知独立，不受 notification_min_videos 阈值限制。
+    pub async fn send_cloud_changes(&self, title: &str, content: &str) -> Result<()> {
+        let active_channel = self.config.active_channel.as_str();
+        if active_channel == "none" {
+            return Ok(()); // 未选渠道时静默跳过
+        }
+        match active_channel {
+            "serverchan" => {
+                let Some(ref key) = self.config.serverchan_key else {
+                    return Err(anyhow!("Server酱未配置密钥"));
+                };
+                self.send_to_serverchan(key, title, content).await
+            }
+            "serverchan3" => {
+                let (Some(ref uid), Some(ref sendkey)) =
+                    (&self.config.serverchan3_uid, &self.config.serverchan3_sendkey)
+                else {
+                    return Err(anyhow!("Server酱3未配置UID或SendKey"));
+                };
+                self.send_to_serverchan3(uid, sendkey, title, content).await
+            }
+            "wecom" => {
+                let wecom_content = self.format_wecom_content(content);
+                self.send_to_wecom(title, &wecom_content).await
+            }
+            "webhook" => {
+                let Some(ref url) = self.config.webhook_url else {
+                    return Err(anyhow!("Webhook未配置URL"));
+                };
+                self.send_to_webhook(url, title, content, "cloud_changes").await
+            }
+            _ => Err(anyhow!("未知的通知渠道: {}", active_channel)),
+        }
+    }
+
     /// 发送风控验证通知
     pub async fn send_risk_control(&self, mode: &str) -> Result<()> {
         let active_channel = self.config.active_channel.as_str();
@@ -1462,6 +1498,66 @@ pub async fn send_deepseek_token_expired_notification() -> Result<()> {
         "DeepSeek Web Token 已过期或无效，AI 重命名功能将暂停工作。",
         Some("请在设置页面重新配置 Token。获取方法：浏览器打开 chat.deepseek.com 登录后，F12 开发者工具 → Network → 找到任意请求的 Authorization 头 → 复制 Bearer 后面的值"),
     ).await
+}
+
+// ============ 每轮云盘变化汇总收集器 ============
+// 只收集"上传成功"和"云盘删除成功"，每轮扫描结束统一推送一条。
+
+use once_cell::sync::Lazy;
+use std::sync::Mutex;
+
+#[derive(Debug, Clone, Default)]
+struct CloudChange {
+    uploaded: Vec<String>,
+    deleted: Vec<String>,
+}
+
+static CLOUD_CHANGES: Lazy<Mutex<CloudChange>> = Lazy::new(|| Mutex::new(CloudChange::default()));
+
+/// 记录一次云盘上传成功（video 名称）。
+pub fn record_cloud_upload(name: &str) {
+    if let Ok(mut c) = CLOUD_CHANGES.lock() {
+        c.uploaded.push(name.to_string());
+    }
+}
+
+/// 记录一次云盘删除成功（video 名称）。
+pub fn record_cloud_delete(name: &str) {
+    if let Ok(mut c) = CLOUD_CHANGES.lock() {
+        c.deleted.push(name.to_string());
+    }
+}
+
+/// 取出并清空本轮云盘变化，返回 (上传列表, 删除列表)。
+pub fn take_cloud_changes() -> (Vec<String>, Vec<String>) {
+    let mut c = CLOUD_CHANGES.lock().map(|g| std::mem::take(&*g)).unwrap_or_default();
+    (std::mem::take(&mut c.uploaded), std::mem::take(&mut c.deleted))
+}
+
+/// 每轮扫描结束时调用：若有云盘变化则推送一条汇总（不受扫描阈值限制）。
+pub async fn flush_cloud_changes_notification() {
+    let (uploaded, deleted) = take_cloud_changes();
+    if uploaded.is_empty() && deleted.is_empty() {
+        return;
+    }
+    let mut lines = Vec::new();
+    if !uploaded.is_empty() {
+        lines.push(format!("⬆️ 上传云盘 {} 个：", uploaded.len()));
+        for name in &uploaded {
+            lines.push(format!("  • {}", name));
+        }
+    }
+    if !deleted.is_empty() {
+        lines.push(format!("🗑️ 云盘删除 {} 个：", deleted.len()));
+        for name in &deleted {
+            lines.push(format!("  • {}", name));
+        }
+    }
+    let config = crate::config::reload_config().notification;
+    let client = NotificationClient::new(config);
+    if let Err(e) = client.send_cloud_changes("☁️ 移动云盘变化", &lines.join("\n")).await {
+        warn!("发送云盘变化汇总通知失败: {}", e);
+    }
 }
 
 #[cfg(test)]

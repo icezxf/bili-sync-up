@@ -313,6 +313,14 @@ pub async fn delete_video_cloud_files(conn: &DatabaseConnection, video_id: i32) 
         .filter(cloud_file_map::Column::Provider.eq(PROVIDER))
         .exec(conn)
         .await?;
+    let deleted_name = video::Entity::find_by_id(video_id)
+        .one(conn)
+        .await
+        .ok()
+        .flatten()
+        .map(|v| v.name)
+        .unwrap_or_else(|| format!("video_id={}", video_id));
+    crate::utils::notification::record_cloud_delete(&deleted_name);
     info!("已删除 video_id={} 的 {} 个云盘文件", video_id, ids.len());
     Ok(ids.len())
 }
@@ -454,6 +462,7 @@ pub async fn upload_video_from_source(
         active.cloud_uploaded = Set(true);
         active.update(conn).await?;
     }
+    crate::utils::notification::record_cloud_upload(&video.name);
     info!(
         "[云盘] 视频「{}」上传完成（{} 文件，保留本地目录结构）",
         video.name, uploaded

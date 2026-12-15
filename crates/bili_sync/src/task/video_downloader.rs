@@ -1877,6 +1877,8 @@ pub async fn video_downloader(connection: Arc<DatabaseConnection>) {
         if let Err(e) = crate::utils::notification::send_scan_notification(scan_summary).await {
             warn!("发送扫描完成推送失败: {}", e);
         }
+        // 移动云盘变化汇总：与本轮扫描通知独立，只在有上传/删除成功时推送
+        crate::utils::notification::flush_cloud_changes_notification().await;
 
         // ========== 扫描后处理阶段 ==========
         // 扫描完成，刷新所有缓冲的日志到文件
