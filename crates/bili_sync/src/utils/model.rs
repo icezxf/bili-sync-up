@@ -519,6 +519,8 @@ pub async fn create_videos(
                         download_status: Set(0),   // 重置下载状态为未开始，强制重新下载
                         path: Set("".to_string()), // 清空原有路径，因为文件可能已经不存在
                         single_page: Set(None),    // 设为NULL，让filter_unfilled_videos识别并重新获取完整信息
+                        // 重新下载后需要重新上传到云盘
+                        cloud_uploaded: Set(false),
                         // 更新其他可能变化的字段
                         name: model.name.clone(),
                         intro: model.intro.clone(),
