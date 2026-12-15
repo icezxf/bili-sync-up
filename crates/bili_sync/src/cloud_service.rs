@@ -289,6 +289,45 @@ fn remove_empty_dirs(dir: &std::path::Path) -> std::pin::Pin<Box<dyn std::future
     })
 }
 
+/// 清理云盘上一串空目录：从指定路径解析目录，自底向上删除空目录。
+/// remote_path 形如 "BiliSync/B站/UP主/视频名"，不含前导 /。
+/// 返回删除的目录数。遇到非空目录即停止向上（父目录可能还有其它视频）。
+async fn cleanup_remote_empty_dirs(cloud: &MobileCloud, remote_path: &str) -> Result<usize> {
+    let parts: Vec<&str> = remote_path
+        .split('/')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return Ok(0);
+    }
+    // 逐级解析出 (名称, fileId) 链
+    let mut chain: Vec<(String, String)> = Vec::new();
+    let mut parent = "/".to_string();
+    for part in &parts {
+        let children = cloud.list_dir(&parent).await?;
+        match children.iter().find(|(name, is_dir, _)| *is_dir && name == part) {
+            Some((name, _, id)) => {
+                parent = id.clone();
+                chain.push((name.clone(), id.clone()));
+            }
+            None => return Ok(0), // 目录已不存在
+        }
+    }
+    // 自底向上删除空目录
+    let mut removed = 0usize;
+    for (name, id) in chain.iter().rev() {
+        let children = cloud.list_dir(id).await?;
+        if !children.is_empty() {
+            break; // 非空，停止
+        }
+        cloud.remove(&[id.clone()]).await?;
+        debug!("[云盘] 删除空目录: {}", name);
+        removed += 1;
+    }
+    Ok(removed)
+}
+
 /// 按 video_id 删除该视频的所有云盘文件映射，并删除云盘文件。
 pub async fn delete_video_cloud_files(conn: &DatabaseConnection, video_id: i32) -> Result<usize> {
     let cloud = match client(conn).await? {
@@ -308,11 +347,26 @@ pub async fn delete_video_cloud_files(conn: &DatabaseConnection, video_id: i32) 
     }
     let ids: Vec<String> = maps.iter().map(|m| m.remote_file_id.clone()).collect();
     cloud.remove(&ids).await?;
+    // 收集这些文件所在的云盘目录（去重），删除文件后清理空目录
+    let mut dirs: std::collections::HashSet<String> = maps.iter().map(|m| m.remote_path.clone()).collect();
     cloud_file_map::Entity::delete_many()
         .filter(cloud_file_map::Column::VideoId.eq(video_id))
         .filter(cloud_file_map::Column::Provider.eq(PROVIDER))
         .exec(conn)
         .await?;
+    // 云盘端：逐个尝试删除空目录（自底向上，遇到非空则停止该分支）
+    let remote_root = get_remote_root(conn).await?;
+    for dir_path in dirs.drain() {
+        let full_path = if remote_root.trim().is_empty() {
+            dir_path.clone()
+        } else {
+            format!("{}/{}", remote_root.trim_matches('/'), dir_path.trim_matches('/'))
+        };
+        match cleanup_remote_empty_dirs(&cloud, &full_path).await {
+            Ok(n) if n > 0 => info!("[云盘] 清理空目录 {}（{} 级）", full_path, n),
+            _ => {}
+        }
+    }
     let deleted_name = video::Entity::find_by_id(video_id)
         .one(conn)
         .await
