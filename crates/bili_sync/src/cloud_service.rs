@@ -317,49 +317,144 @@ pub async fn delete_video_cloud_files(conn: &DatabaseConnection, video_id: i32) 
     Ok(ids.len())
 }
 
-/// 上传一个已完成的视频：相对云盘目录由 video.path 相对 source_root 计算，
-/// 这样本地的目录结构（含 AI 重命名后的名字）会原样映射到云盘。
+/// 上传一个已完成的视频：以每个 page.path 的绝对路径为基准，按相对 source_root
+/// 的路径上传到云盘，完整保留本地目录结构（含命名模板、AI 重命名、平铺模式）。
+/// 同时上传同目录的 sidecar（封面/NFO/弹幕/字幕/poster 等）。
 /// 返回上传的文件数；未启用或已上传时返回 0。
 pub async fn upload_video_from_source(
     conn: &DatabaseConnection,
     video: &video::Model,
     source_root: &Path,
 ) -> Result<usize> {
-    if !is_enabled(conn).await? {
+    use bili_sync_entity::page;
+    use std::collections::HashSet;
+
+    if !is_enabled(conn).await? || video.cloud_uploaded || video.deleted == 1 {
         return Ok(0);
     }
-    if video.cloud_uploaded {
-        return Ok(0);
+    let cloud = match client(conn).await? {
+        Some(c) => c,
+        None => return Ok(0),
+    };
+    let remote_root = get_remote_root(conn).await?;
+
+    // 收集该视频所有 page 的媒体文件
+    let pages = page::Entity::find()
+        .filter(page::Column::VideoId.eq(video.id))
+        .all(conn)
+        .await?;
+    let mut media_files: Vec<PathBuf> = Vec::new();
+    for p in &pages {
+        if let Some(path) = p.path.as_deref().filter(|s| !s.is_empty()) {
+            let pb = PathBuf::from(path);
+            if pb.is_file() {
+                media_files.push(pb);
+            }
+        }
     }
-    if video.deleted == 1 {
-        return Ok(0);
-    }
-    let video_dir = PathBuf::from(&video.path);
-    if !video_dir.exists() || !video_dir.is_dir() {
-        // 本地已无目录（可能已上传过但标记丢失），只补标记，避免反复尝试
-        debug!("视频目录不存在，跳过上传: {} ({})", video.name, video_dir.display());
+    if media_files.is_empty() {
+        debug!("[云盘] 视频「{}」无已下载文件，跳过上传", video.name);
         return Ok(0);
     }
 
-    // 计算相对源根目录的路径作为云盘目录（保留本地结构）
-    let rel_dir = video_dir
-        .strip_prefix(source_root)
-        .unwrap_or(&video_dir)
-        .to_string_lossy()
-        .replace('\\', "/");
-    let rel_dir = if rel_dir.is_empty() { "." } else { &rel_dir };
-
-    match upload_video_and_cleanup(conn, video.id, &video_dir, rel_dir).await {
-        Ok(n) => {
-            info!(
-                "[云盘] 视频「{}」上传并清理完成（{} 文件，目录 {}）",
-                video.name, n, rel_dir
-            );
-            Ok(n)
-        }
-        Err(e) => {
-            warn!("[云盘] 视频「{}」上传失败（本地保留，下次重试）: {:#}", video.name, e);
-            Ok(0)
+    // 收集每个媒体文件同目录的 sidecar（字幕/弹幕/封面/NFO/poster 等）
+    let mut all_files: HashSet<PathBuf> = media_files.iter().cloned().collect();
+    for media in &media_files {
+        if let Some(dir) = media.parent() {
+            let stem = media.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            if let Ok(mut entries) = tokio::fs::read_dir(dir).await {
+                while let Ok(Some(entry)) = entries.next_entry().await {
+                    let fp = entry.path();
+                    if !fp.is_file() {
+                        continue;
+                    }
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    let is_sidecar = name.starts_with(&format!("{}.", stem))
+                        || (name.starts_with(stem)
+                            && (name.contains("-thumb") || name.contains("-fanart") || name.contains("-poster")))
+                        || matches!(
+                            name.as_str(),
+                            "poster.jpg" | "folder.jpg" | "fanart.jpg" | "tvshow.nfo" | "season.nfo"
+                        );
+                    if is_sidecar {
+                        all_files.insert(fp);
+                    }
+                }
+            }
         }
     }
+
+    let mut uploaded = 0usize;
+    for local_file in &all_files {
+        // 相对 source_root 的路径即云盘目录结构，完整保留本地层级
+        let rel = local_file
+            .strip_prefix(source_root)
+            .unwrap_or_else(|_| Path::new(local_file.file_name().unwrap_or_default()));
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        let (rel_dir, file_name) = match rel_str.rsplit_once('/') {
+            Some((dir, name)) => (dir.to_string(), name.to_string()),
+            None => (String::new(), rel_str.clone()),
+        };
+        let dir_id = ensure_remote_dir(&cloud, &remote_root, &rel_dir).await?;
+        let bytes = tokio::fs::read(local_file)
+            .await
+            .with_context(|| format!("读取文件失败: {}", local_file.display()))?;
+        let (file_id, _mode) = cloud.upload(&dir_id, &file_name, &bytes).await?;
+        let remote_path = if remote_root.trim().is_empty() {
+            rel_dir.clone()
+        } else {
+            format!("{}/{}", remote_root.trim_matches('/'), rel_dir.trim_matches('/'))
+        };
+        let page_id = pages
+            .iter()
+            .find(|p| p.path.as_deref() == Some(local_file.to_string_lossy().as_ref()))
+            .map(|p| p.id);
+        cloud_file_map::ActiveModel {
+            video_id: Set(video.id),
+            page_id: Set(page_id),
+            remote_path: Set(remote_path),
+            file_name: Set(file_name.clone()),
+            remote_file_id: Set(file_id),
+            provider: Set(PROVIDER.to_string()),
+            created_at: Set(now_standard_string()),
+            ..Default::default()
+        }
+        .insert(conn)
+        .await?;
+        uploaded += 1;
+    }
+
+    // 全部上传成功后删除本地文件与空目录
+    for f in &all_files {
+        if let Err(e) = tokio::fs::remove_file(f).await {
+            warn!("[云盘] 删除本地文件失败: {} - {}", f.display(), e);
+        }
+    }
+    let mut ordered: Vec<PathBuf> = all_files
+        .iter()
+        .filter_map(|f| f.parent().map(|p| p.to_path_buf()))
+        .collect();
+    ordered.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
+    for dir in ordered {
+        if dir == source_root || !dir.starts_with(source_root) {
+            continue;
+        }
+        if let Ok(mut entries) = tokio::fs::read_dir(&dir).await {
+            if entries.next_entry().await.ok().flatten().is_none() {
+                let _ = tokio::fs::remove_dir(&dir).await;
+            }
+        }
+    }
+
+    // 标记已上传（保留 DB 记录防止重复下载）
+    if let Some(v) = video::Entity::find_by_id(video.id).one(conn).await? {
+        let mut active: bili_sync_entity::video::ActiveModel = v.into();
+        active.cloud_uploaded = Set(true);
+        active.update(conn).await?;
+    }
+    info!(
+        "[云盘] 视频「{}」上传完成（{} 文件，保留本地目录结构）",
+        video.name, uploaded
+    );
+    Ok(uploaded)
 }
