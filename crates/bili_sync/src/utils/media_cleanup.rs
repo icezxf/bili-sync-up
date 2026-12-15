@@ -55,11 +55,9 @@ pub fn cleanup_all_empty_dirs_under(root: &Path) -> usize {
         // 自底向上：子目录处理完后删当前目录（非空会失败，忽略）
         if dir != root {
             if let Ok(mut entries) = sfs::read_dir(dir) {
-                if entries.next().is_none() {
-                    if sfs::remove_dir(dir).is_ok() {
-                        *removed += 1;
-                        debug!("已清理空目录: {}", dir.display());
-                    }
+                if entries.next().is_none() && sfs::remove_dir(dir).is_ok() {
+                    *removed += 1;
+                    debug!("已清理空目录: {}", dir.display());
                 }
             }
         }
@@ -179,7 +177,7 @@ mod tests {
 
         let deleted = delete_subtitle_sidecars(&dir, "video").await;
         assert_eq!(deleted, 1, "只应删除目标视频的字幕");
-        assert!(dir.join("video.zh-CN.ai.srt").exists() == false);
+        assert!(!dir.join("video.zh-CN.ai.srt").exists());
         assert!(dir.join("video2.zh-CN.srt").exists());
         assert!(dir.join("video.mp4").exists());
         assert!(dir.join("video.nfo").exists());
