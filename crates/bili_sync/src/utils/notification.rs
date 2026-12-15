@@ -1530,8 +1530,9 @@ pub fn record_cloud_delete(name: &str) {
 
 /// 取出并清空本轮云盘变化，返回 (上传列表, 删除列表)。
 pub fn take_cloud_changes() -> (Vec<String>, Vec<String>) {
-    let mut c = CLOUD_CHANGES.lock().map(|g| std::mem::take(&*g)).unwrap_or_default();
-    (std::mem::take(&mut c.uploaded), std::mem::take(&mut c.deleted))
+    let mut c = CLOUD_CHANGES.lock().unwrap_or_else(|e| e.into_inner());
+    let taken = std::mem::take(&mut *c);
+    (taken.uploaded, taken.deleted)
 }
 
 /// 每轮扫描结束时调用：若有云盘变化则推送一条汇总（不受扫描阈值限制）。
