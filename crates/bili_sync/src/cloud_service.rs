@@ -301,6 +301,7 @@ async fn cleanup_remote_empty_dirs(cloud: &MobileCloud, remote_path: &str) -> Re
     if parts.is_empty() {
         return Ok(0);
     }
+    debug!("[云盘] 尝试清理空目录链: {}", remote_path);
     // 逐级解析出 (名称, fileId) 链
     let mut chain: Vec<(String, String)> = Vec::new();
     let mut parent = "/".to_string();
@@ -311,7 +312,10 @@ async fn cleanup_remote_empty_dirs(cloud: &MobileCloud, remote_path: &str) -> Re
                 parent = id.clone();
                 chain.push((name.clone(), id.clone()));
             }
-            None => return Ok(0), // 目录已不存在
+            None => {
+                debug!("[云盘] 目录链中未找到 '{}'（父 {}），停止清理", part, parent);
+                return Ok(0);
+            }
         }
     }
     // 自底向上删除空目录
@@ -319,10 +323,11 @@ async fn cleanup_remote_empty_dirs(cloud: &MobileCloud, remote_path: &str) -> Re
     for (name, id) in chain.iter().rev() {
         let children = cloud.list_dir(id).await?;
         if !children.is_empty() {
-            break; // 非空，停止
+            debug!("[云盘] 目录 '{}' 非空（{} 项），停止向上清理", name, children.len());
+            break;
         }
         cloud.remove(std::slice::from_ref(id)).await?;
-        debug!("[云盘] 删除空目录: {}", name);
+        debug!("[云盘] 已删除空目录: {}", name);
         removed += 1;
     }
     Ok(removed)
@@ -355,15 +360,13 @@ pub async fn delete_video_cloud_files(conn: &DatabaseConnection, video_id: i32) 
         .exec(conn)
         .await?;
     // 云盘端：逐个尝试删除空目录（自底向上，遇到非空则停止该分支）
-    let remote_root = get_remote_root(conn).await?;
+    // 注意：remote_path 记录时已经包含 remote_root 前缀，这里不能重复拼接。
     for dir_path in dirs.drain() {
-        let full_path = if remote_root.trim().is_empty() {
-            dir_path.clone()
-        } else {
-            format!("{}/{}", remote_root.trim_matches('/'), dir_path.trim_matches('/'))
-        };
-        match cleanup_remote_empty_dirs(&cloud, &full_path).await {
-            Ok(n) if n > 0 => info!("[云盘] 清理空目录 {}（{} 级）", full_path, n),
+        if dir_path.trim().is_empty() || dir_path == "/" {
+            continue;
+        }
+        match cleanup_remote_empty_dirs(&cloud, &dir_path).await {
+            Ok(n) if n > 0 => info!("[云盘] 清理空目录 {}（{} 级）", dir_path, n),
             _ => {}
         }
     }
