@@ -329,7 +329,9 @@ pub async fn upload_video_from_source(
     use bili_sync_entity::page;
     use std::collections::HashSet;
 
-    if !is_enabled(conn).await? || video.cloud_uploaded || video.deleted == 1 {
+    // cloud_uploaded=true 不代表一定无需上传：视频被重置/删除重下后，本地会重新出现
+    // 新文件而标记可能仍为 true。这里以"本地是否存在已下载文件"为准。
+    if !is_enabled(conn).await? || video.deleted == 1 {
         return Ok(0);
     }
     let cloud = match client(conn).await? {
