@@ -321,7 +321,7 @@ async fn cleanup_remote_empty_dirs(cloud: &MobileCloud, remote_path: &str) -> Re
         if !children.is_empty() {
             break; // 非空，停止
         }
-        cloud.remove(&[id.clone()]).await?;
+        cloud.remove(std::slice::from_ref(id)).await?;
         debug!("[云盘] 删除空目录: {}", name);
         removed += 1;
     }
