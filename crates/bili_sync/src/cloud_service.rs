@@ -321,14 +321,24 @@ async fn cleanup_remote_empty_dirs(cloud: &MobileCloud, remote_path: &str) -> Re
     // 自底向上删除空目录
     let mut removed = 0usize;
     for (name, id) in chain.iter().rev() {
-        let children = cloud.list_dir(id).await?;
+        // 139 的 batchTrash 是异步任务：刚删完子目录后，父目录列表可能短时间内
+        // 仍显示它（假"非空"）。因此非空时等待并复查几次，避免误判留下空目录。
+        let mut children = cloud.list_dir(id).await?;
+        for _ in 0..3 {
+            if children.is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            children = cloud.list_dir(id).await?;
+        }
         if !children.is_empty() {
-            debug!("[云盘] 目录 '{}' 非空（{} 项），停止向上清理", name, children.len());
+            debug!("[云盘] 目录 '{}' 确认非空（{} 项），停止向上清理", name, children.len());
             break;
         }
         cloud.remove(std::slice::from_ref(id)).await?;
         debug!("[云盘] 已删除空目录: {}", name);
         removed += 1;
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }
     Ok(removed)
 }
@@ -352,6 +362,8 @@ pub async fn delete_video_cloud_files(conn: &DatabaseConnection, video_id: i32) 
     }
     let ids: Vec<String> = maps.iter().map(|m| m.remote_file_id.clone()).collect();
     cloud.remove(&ids).await?;
+    // batchTrash 是异步任务，等待文件真正从目录移除后再清理空目录
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     // 收集这些文件所在的云盘目录（去重），删除文件后清理空目录
     let mut dirs: std::collections::HashSet<String> = maps.iter().map(|m| m.remote_path.clone()).collect();
     cloud_file_map::Entity::delete_many()
