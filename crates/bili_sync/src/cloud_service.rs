@@ -434,26 +434,19 @@ pub async fn upload_video_from_source(
         uploaded += 1;
     }
 
-    // 全部上传成功后删除本地文件与空目录
+    // 全部上传成功后删除本地文件与空目录（从文件所在目录往上递归清理到源根目录）
     for f in &all_files {
         if let Err(e) = tokio::fs::remove_file(f).await {
             warn!("[云盘] 删除本地文件失败: {} - {}", f.display(), e);
         }
     }
-    let mut ordered: Vec<PathBuf> = all_files
+    let mut dirs: Vec<PathBuf> = all_files
         .iter()
         .filter_map(|f| f.parent().map(|p| p.to_path_buf()))
         .collect();
-    ordered.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
-    for dir in ordered {
-        if dir == source_root || !dir.starts_with(source_root) {
-            continue;
-        }
-        if let Ok(mut entries) = tokio::fs::read_dir(&dir).await {
-            if entries.next_entry().await.ok().flatten().is_none() {
-                let _ = tokio::fs::remove_dir(&dir).await;
-            }
-        }
+    dirs.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
+    for dir in dirs {
+        crate::utils::media_cleanup::cleanup_empty_dirs_upward(&dir, source_root);
     }
 
     // 标记已上传（保留 DB 记录防止重复下载）

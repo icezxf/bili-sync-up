@@ -894,6 +894,8 @@ pub(crate) async fn delete_video_internal(db: Arc<DatabaseConnection>, video_id:
     for base_path in &source_base_paths {
         cleanup_empty_parent_dirs_task(&video.path, base_path);
         cleanup_empty_dir_if_empty_task(base_path, "视频源基础目录");
+        // 兜底：清理该视频源下所有残留空目录（云盘模式本地文件已上传删除）
+        crate::utils::media_cleanup::cleanup_all_empty_dirs_under(std::path::Path::new(base_path));
     }
 
     info!("视频已成功删除: ID={}, 名称={}", video_id, video.name);

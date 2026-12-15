@@ -5,6 +5,79 @@ use std::path::Path;
 use tokio::fs;
 use tracing::{debug, warn};
 
+/// 从起始目录往上递归删除空目录，直到（但不含）stop_at 源根目录。
+/// 用于云盘模式上传后/删除视频后清理残留的空文件夹（含 Season 子目录、UP主目录等）。
+pub fn cleanup_empty_dirs_upward(start: &Path, stop_at: &Path) -> usize {
+    use std::fs as sfs;
+    let mut removed = 0usize;
+    let stop = normalize(stop_at);
+    if stop.is_empty() {
+        return 0;
+    }
+    let mut current = Some(start);
+    while let Some(dir) = current {
+        let dir_norm = normalize(dir);
+        if dir_norm.is_empty() || dir_norm == stop {
+            break;
+        }
+        // 不清理源根目录之外的路径
+        if !dir.starts_with(stop_at) {
+            break;
+        }
+        // 尝试删除：非空目录 remove_dir 会失败，此时停止向上
+        match sfs::remove_dir(dir) {
+            Ok(_) => {
+                debug!("已清理空目录: {}", dir.display());
+                removed += 1;
+                current = dir.parent();
+            }
+            Err(_) => break, // 非空或不存在，停止
+        }
+    }
+    removed
+}
+
+/// 递归删除 root 下所有空目录（自底向上），但保留 root 本身。
+/// 用于删除视频后兜底清理所有残留空目录（云盘模式本地文件已删除，目录结构可能散落）。
+pub fn cleanup_all_empty_dirs_under(root: &Path) -> usize {
+    use std::fs as sfs;
+    fn visit(dir: &Path, root: &Path, removed: &mut usize) {
+        let Ok(entries) = sfs::read_dir(dir) else { return };
+        let mut subdirs = Vec::new();
+        for e in entries.flatten() {
+            if e.path().is_dir() {
+                subdirs.push(e.path());
+            }
+        }
+        for sub in subdirs {
+            visit(&sub, root, removed);
+        }
+        // 自底向上：子目录处理完后删当前目录（非空会失败，忽略）
+        if dir != root {
+            if let Ok(mut entries) = sfs::read_dir(dir) {
+                if entries.next().is_none() {
+                    if sfs::remove_dir(dir).is_ok() {
+                        *removed += 1;
+                        debug!("已清理空目录: {}", dir.display());
+                    }
+                }
+            }
+        }
+    }
+    let mut removed = 0usize;
+    if root.is_dir() {
+        visit(root, root, &mut removed);
+    }
+    removed
+}
+
+fn normalize(path: &Path) -> String {
+    path.to_string_lossy()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_string()
+}
+
 /// 删除视频目录里属于某个视频的字幕/弹幕 sidecar 文件。
 ///
 /// B 站字幕按 `基名.语言[.ai|.bilingual].srt` 命名，人工轨 / AI 轨 / 双语轨会
@@ -65,6 +138,7 @@ mod tests {
     #[tokio::test]
     async fn deletes_all_subtitle_variants() {
         let dir = temp_dir("variants");
+        // 该视频的各种字幕/弹幕 sidecar
         for name in [
             "video.srt",
             "video.zh-CN.srt",
@@ -74,7 +148,7 @@ mod tests {
             "video.zh-CN.default.ass",
             "video.ass",
             "video.xml",
-            "video.EN.SRT",
+            "video.EN.SRT", // 扩展名大小写不敏感
         ] {
             touch(&dir, name);
         }
@@ -92,16 +166,20 @@ mod tests {
     #[tokio::test]
     async fn does_not_delete_other_videos_or_media() {
         let dir = temp_dir("boundary");
+        // 目标视频的字幕
         touch(&dir, "video.zh-CN.ai.srt");
+        // 另一个视频（前缀相同但带数字后缀）——不能误删
         touch(&dir, "video2.zh-CN.srt");
+        // 视频本体和其它文件——不能删
         touch(&dir, "video.mp4");
         touch(&dir, "video.nfo");
         touch(&dir, "video-thumb.jpg");
+        // 另一个不同基名的字幕
         touch(&dir, "other.en.srt");
 
         let deleted = delete_subtitle_sidecars(&dir, "video").await;
         assert_eq!(deleted, 1, "只应删除目标视频的字幕");
-        assert!(!dir.join("video.zh-CN.ai.srt").exists());
+        assert!(dir.join("video.zh-CN.ai.srt").exists() == false);
         assert!(dir.join("video2.zh-CN.srt").exists());
         assert!(dir.join("video.mp4").exists());
         assert!(dir.join("video.nfo").exists());
