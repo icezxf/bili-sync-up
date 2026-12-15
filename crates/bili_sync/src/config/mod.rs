@@ -104,7 +104,7 @@ fn default_video_name() -> Cow<'static, str> {
 }
 
 fn default_page_name() -> Cow<'static, str> {
-    Cow::Borrowed("{{pubtime}}-{{bvid}}")
+    Cow::Borrowed("{{upper_name}}-{{title}}-{{pubtime|%Y%m%d}}")
 }
 
 fn default_interval() -> u64 {
