@@ -1410,7 +1410,6 @@ pub async fn process_video_source(
             let pending: Vec<video::Model> = match video::Entity::find()
                 .filter(video_source.filter_expr())
                 .filter(video::Column::Deleted.eq(0))
-                .filter(video::Column::CloudUploaded.eq(false))
                 .all(connection)
                 .await
             {

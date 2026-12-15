@@ -4632,6 +4632,8 @@ pub async fn reset_video(
                 id: Unchanged(id),
                 download_status: Set(VideoStatus::from(video_info.download_status).into()),
                 valid: Set(true),
+                // 重置后本地会重新下载，需重新上传到云盘
+                cloud_uploaded: Set(false),
                 ..Default::default()
             };
             if needs_metadata_refresh {
@@ -4931,6 +4933,8 @@ pub async fn reset_all_videos(
                     download_status: sea_orm::Set(VideoStatus::from(video.download_status).into()),
                     auto_download: sea_orm::Set(true),
                     valid: sea_orm::Set(true),
+                    // 重置后会重新下载，需重新上传到云盘
+                    cloud_uploaded: sea_orm::Set(false),
                     ..Default::default()
                 };
                 if *needs_metadata_refresh {
