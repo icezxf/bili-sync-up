@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use anyhow::{anyhow, Context, Result};
@@ -349,6 +350,11 @@ impl ConfigManager {
             Ok(mut config) => {
                 config.sanitize_download_staging_dir();
                 config.sanitize_paused_scan_platforms();
+                // 一次性升级：把从未改过（仍是旧默认值）的分页命名模板升级为
+                // up主-标题-时间；用户自定义过的模板不动。
+                if let Err(error) = self.upgrade_legacy_page_name_template(&mut config).await {
+                    warn!("升级旧分页命名模板失败: {error}");
+                }
                 // 旧版只有 6 个固定模板字段：映射为空且数据库里还没有这个 key 时 seed 一次。
                 // 用户显式清空后数据库里会有 `quick_subscribe_paths = {}`，不能再次 seed。
                 if config.quick_subscribe_paths.is_empty() {
@@ -379,6 +385,28 @@ impl ConfigManager {
                 ConfigBundle::from_config(config)
             }
         }
+    }
+
+    /// 一次性升级旧的分页命名模板：仅当数据库里仍是旧默认值、且未升级过时，
+    /// 改为 `{{upper_name}}-{{title}}-{{pubtime|%Y%m%d}}`（不依赖 AI、不含 bvid）。
+    /// 用户自定义过的模板不会被覆盖。
+    async fn upgrade_legacy_page_name_template(&self, config: &mut Config) -> Result<()> {
+        const UPGRADE_KEY: &str = "page_name_template_upgraded_v2";
+        const OLD_DEFAULT: &str = "{{pubtime}}-{{bvid}}";
+        const NEW_DEFAULT: &str = "{{upper_name}}-{{title}}-{{pubtime|%Y%m%d}}";
+        // 已升级过则不再处理
+        if self.get_config_item(UPGRADE_KEY).await?.is_some() {
+            return Ok(());
+        }
+        // 仅当当前仍是旧默认值时才升级（用户改过的不动）
+        if config.page_name.as_ref() == OLD_DEFAULT {
+            config.page_name = Cow::Borrowed(NEW_DEFAULT);
+            self.update_config_item("page_name", serde_json::Value::String(NEW_DEFAULT.to_string()))
+                .await?;
+        }
+        self.update_config_item(UPGRADE_KEY, serde_json::Value::Bool(true))
+            .await?;
+        Ok(())
     }
 
     /// 数据库里是否已经写过 `quick_subscribe_paths`（用于区分「从未迁移」和「用户显式清空」）。
