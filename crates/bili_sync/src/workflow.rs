@@ -1402,38 +1402,8 @@ pub async fn process_video_source(
             warn!("批量 AI 重命名失败: {:#}", e);
         }
 
-        // 移动云盘(139)：AI 重命名完成后，统一上传本源所有"已下载但未上传"的视频。
-        // 必须在 AI 重命名之后执行，确保上传的是最终命名/路径的文件。
-        if crate::cloud_service::is_enabled(connection).await.unwrap_or(false) {
-            use crate::adapter::VideoSource as _;
-            let source_root = video_source.path().to_path_buf();
-            let pending: Vec<video::Model> = match video::Entity::find()
-                .filter(video_source.filter_expr())
-                .filter(video::Column::Deleted.eq(0))
-                .all(connection)
-                .await
-            {
-                Ok(v) => v,
-                Err(e) => {
-                    warn!("[云盘] 查询待上传视频失败: {:#}", e);
-                    Vec::new()
-                }
-            };
-            for v in &pending {
-                // 只处理本轮确实下载完成（有有效 page 路径）的视频
-                let has_downloaded = page::Entity::find()
-                    .filter(page::Column::VideoId.eq(v.id))
-                    .filter(page::Column::Path.is_not_null())
-                    .count(connection)
-                    .await
-                    .unwrap_or(0)
-                    > 0;
-                if !has_downloaded {
-                    continue;
-                }
-                let _ = crate::cloud_service::upload_video_from_source(connection, v, &source_root).await;
-            }
-        }
+        // 移动云盘同步已改为通用本地文件层：在每轮任务结束时统一处理
+        // （video_downloader.rs 调用 sync_all_local_files_to_cloud），不绑定视频源。
 
         // 注意：一致性检查已移除
         // 批量处理模式下，所有文件在同一会话中统一命名，天然保证一致性

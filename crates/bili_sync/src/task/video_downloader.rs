@@ -1877,6 +1877,11 @@ pub async fn video_downloader(connection: Arc<DatabaseConnection>) {
         if let Err(e) = crate::utils::notification::send_scan_notification(scan_summary).await {
             warn!("发送扫描完成推送失败: {}", e);
         }
+        // 移动云盘通用同步：扫描所有源根目录，未上传的本地文件上传后删本地。
+        // 与视频源类型无关（B站/YouTube/抖音/TikTok 一视同仁）。
+        if let Err(e) = crate::cloud_service::sync_all_local_files_to_cloud(connection.as_ref()).await {
+            warn!("[云盘] 本轮同步失败: {:#}", e);
+        }
         // 移动云盘变化汇总：与本轮扫描通知独立，只在有上传/删除成功时推送
         crate::utils::notification::flush_cloud_changes_notification().await;
 

@@ -3140,7 +3140,12 @@ pub async fn delete_unified_youtube_video(db: &DatabaseConnection, id: i32) -> R
         .one(db)
         .await?
         .ok_or_else(|| anyhow!("YouTube 视频源不存在: {}", video.source_id))?;
+    // 移动云盘(139)：按本地路径删除对应云盘文件（通用，与源类型无关）
     if let Some(output_path) = video.output_path.as_deref() {
+        let local = std::path::PathBuf::from(output_path);
+        if let Err(e) = crate::cloud_service::delete_cloud_files_by_local_paths(db, &[local]).await {
+            warn!("[云盘] 删除云盘文件失败: video_id={} - {:#}", id, e);
+        }
         remove_recorded_output(&source, output_path).await?;
     }
     let txn = db.begin().await?;

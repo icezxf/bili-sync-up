@@ -6,6 +6,7 @@
 //! 注：上传/删除辅助函数将在下载与删除流程接入后调用，未接入前允许 dead_code。
 #![allow(dead_code)]
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -155,6 +156,7 @@ pub async fn upload_file(
     cloud_file_map::ActiveModel {
         video_id: Set(video_id),
         page_id: Set(page_id),
+        local_path: Set(local_path.to_string_lossy().to_string()),
         remote_path: Set(remote_path),
         file_name: Set(file_name.to_string()),
         remote_file_id: Set(file_id.clone()),
@@ -212,6 +214,7 @@ pub async fn upload_video_and_cleanup(
         cloud_file_map::ActiveModel {
             video_id: Set(video_id),
             page_id: Set(None),
+            local_path: Set(local_path.to_string_lossy().to_string()),
             remote_path: Set(remote_path.clone()),
             file_name: Set(file_name.clone()),
             remote_file_id: Set(file_id.clone()),
@@ -404,7 +407,6 @@ pub async fn upload_video_from_source(
     source_root: &Path,
 ) -> Result<usize> {
     use bili_sync_entity::page;
-    use std::collections::HashSet;
 
     // cloud_uploaded=true 不代表一定无需上传：视频被重置/删除重下后，本地会重新出现
     // 新文件而标记可能仍为 true。这里以"本地是否存在已下载文件"为准。
@@ -491,6 +493,7 @@ pub async fn upload_video_from_source(
         cloud_file_map::ActiveModel {
             video_id: Set(video.id),
             page_id: Set(page_id),
+            local_path: Set(local_file.to_string_lossy().to_string()),
             remote_path: Set(remote_path),
             file_name: Set(file_name.clone()),
             remote_file_id: Set(file_id),
@@ -530,4 +533,222 @@ pub async fn upload_video_from_source(
         video.name, uploaded
     );
     Ok(uploaded)
+}
+
+// ==================== 通用本地文件 ↔ 云盘同步（不绑定视频源） ====================
+// 云盘同步本质是"本地文件搬到云盘"，与是 B站/YouTube/抖音 无关。
+// 每轮任务结束统一扫描所有下载根目录，未上传的文件上传后删本地。
+
+/// 收集所有下载根目录（B站各源表 + 外源表）。
+pub async fn collect_all_source_roots(conn: &DatabaseConnection) -> Result<Vec<PathBuf>> {
+    use bili_sync_entity::{collection, favorite, submission, video_source, watch_later, youtube_source};
+    let mut roots: HashSet<PathBuf> = HashSet::new();
+    macro_rules! add_paths {
+        ($entity:path, $col:ident) => {
+            match <$entity as EntityTrait>::find().all(conn).await {
+                Ok(rows) => {
+                    for r in rows {
+                        let p: String = r.$col;
+                        if !p.trim().is_empty() {
+                            roots.insert(PathBuf::from(p));
+                        }
+                    }
+                }
+                Err(e) => warn!("[云盘] 收集源路径失败: {}", e),
+            }
+        };
+    }
+    add_paths!(collection::Entity, path);
+    add_paths!(favorite::Entity, path);
+    add_paths!(submission::Entity, path);
+    add_paths!(watch_later::Entity, path);
+    add_paths!(video_source::Entity, path);
+    add_paths!(youtube_source::Entity, path);
+    Ok(roots.into_iter().collect())
+}
+
+/// 判断某个本地文件是否已上传过。
+async fn is_uploaded(conn: &DatabaseConnection, path: &Path) -> Result<bool> {
+    let p = path.to_string_lossy().to_string();
+    Ok(cloud_file_map::Entity::find()
+        .filter(cloud_file_map::Column::LocalPath.eq(p))
+        .count(conn)
+        .await?
+        > 0)
+}
+
+/// 每轮任务结束时调用：扫描所有源根目录下的文件，未上传的上传云盘后删本地。
+/// 返回 (上传文件数, 涉及视频名列表)。与视频源类型无关。
+pub async fn sync_all_local_files_to_cloud(conn: &DatabaseConnection) -> Result<usize> {
+    if !is_enabled(conn).await? {
+        return Ok(0);
+    }
+    let roots = collect_all_source_roots(conn).await?;
+    if roots.is_empty() {
+        return Ok(0);
+    }
+    let cloud = match client(conn).await? {
+        Some(c) => c,
+        None => return Ok(0),
+    };
+    let remote_root = get_remote_root(conn).await?;
+
+    // 反向同步：映射里记录了但本地文件已不存在（被任何方式删除）→ 删云盘文件。
+    // 这样无论 B站/外源/手动/源侧删除，只要本地文件没了，下一轮都会同步删云盘。
+    let all_maps = cloud_file_map::Entity::find().all(conn).await?;
+    let mut stale_ids: Vec<String> = Vec::new();
+    let mut stale_map_ids: Vec<i32> = Vec::new();
+    let mut stale_dirs: HashSet<String> = HashSet::new();
+    for m in &all_maps {
+        // 跳过本轮通用同步占位（local_path 为空）的记录
+        if m.local_path.is_empty() || m.local_path.starts_with("/") == false {
+            continue;
+        }
+        if !std::path::Path::new(&m.local_path).exists() {
+            stale_ids.push(m.remote_file_id.clone());
+            stale_map_ids.push(m.id);
+            stale_dirs.insert(m.remote_path.clone());
+        }
+    }
+    if !stale_ids.is_empty() {
+        if let Err(e) = cloud.remove(&stale_ids).await {
+            warn!("[云盘] 清理已删本地文件的云盘副本失败: {:#}", e);
+        } else {
+            for id in stale_map_ids {
+                let _ = cloud_file_map::Entity::delete_by_id(id).exec(conn).await;
+            }
+            for dir in &stale_dirs {
+                let _ = cleanup_remote_empty_dirs(&cloud, dir).await;
+            }
+            info!("[云盘] 已同步删除 {} 个本地已不存在的云盘文件", stale_ids.len());
+            crate::utils::notification::record_cloud_delete(&format!("本地已删除 {} 个", stale_ids.len()));
+        }
+    }
+
+    // 递归收集所有文件（排除隐藏临时文件）
+    let mut files: Vec<PathBuf> = Vec::new();
+    for root in &roots {
+        if root.is_dir() {
+            collect_files(root, root, &mut files).await?;
+        }
+    }
+    let mut uploaded = 0usize;
+    for local_file in files {
+        let path_str = local_file.to_string_lossy().to_string();
+        // 跳过临时/半成品文件
+        let name = local_file.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if name.starts_with('.')
+            || name.ends_with(".tmp_video")
+            || name.ends_with(".tmp_audio")
+            || name.ends_with(".resume")
+            || name.ends_with(".download")
+        {
+            continue;
+        }
+        if is_uploaded(conn, &local_file).await? {
+            continue;
+        }
+        // 相对哪个根目录
+        let root = roots
+            .iter()
+            .find(|r| local_file.starts_with(r))
+            .cloned()
+            .unwrap_or_else(|| local_file.parent().unwrap_or(&local_file).to_path_buf());
+        let rel = local_file.strip_prefix(&root).unwrap_or(&local_file);
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        let (rel_dir, file_name) = match rel_str.rsplit_once('/') {
+            Some((d, n)) => (d.to_string(), n.to_string()),
+            None => (String::new(), rel_str.clone()),
+        };
+        let dir_id = ensure_remote_dir(&cloud, &remote_root, &rel_dir).await?;
+        let bytes = match tokio::fs::read(&local_file).await {
+            Ok(b) => b,
+            Err(e) => {
+                warn!("[云盘] 读取文件失败 {}: {}", path_str, e);
+                continue;
+            }
+        };
+        let (file_id, _mode) = match cloud.upload(&dir_id, &file_name, &bytes).await {
+            Ok(v) => v,
+            Err(e) => {
+                warn!("[云盘] 上传失败 {}: {:#}", path_str, e);
+                continue;
+            }
+        };
+        let remote_path = if remote_root.trim().is_empty() {
+            rel_dir.clone()
+        } else {
+            format!("{}/{}", remote_root.trim_matches('/'), rel_dir.trim_matches('/'))
+        };
+        cloud_file_map::ActiveModel {
+            video_id: Set(0), // 通用同步不绑定 video，用 local_path 唯一标识
+            page_id: Set(None),
+            local_path: Set(path_str.clone()),
+            remote_path: Set(remote_path),
+            file_name: Set(file_name),
+            remote_file_id: Set(file_id),
+            provider: Set(PROVIDER.to_string()),
+            created_at: Set(now_standard_string()),
+            ..Default::default()
+        }
+        .insert(conn)
+        .await?;
+        // 上传成功后删本地文件
+        if let Err(e) = tokio::fs::remove_file(&local_file).await {
+            warn!("[云盘] 删除本地文件失败 {}: {}", path_str, e);
+        }
+        uploaded += 1;
+        info!("[云盘] 已上传并清理本地: {}", path_str);
+    }
+    // 清理所有源根目录下的空目录
+    for root in &roots {
+        crate::utils::media_cleanup::cleanup_all_empty_dirs_under(root);
+    }
+    if uploaded > 0 {
+        crate::utils::notification::record_cloud_upload(&format!("本地文件 {} 个", uploaded));
+    }
+    Ok(uploaded)
+}
+
+/// 按本地文件路径删除云盘文件（通用，适用于 B站和外源）。
+/// 返回删除的云盘文件数。
+pub async fn delete_cloud_files_by_local_paths(
+    conn: &DatabaseConnection,
+    local_paths: &[std::path::PathBuf],
+) -> Result<usize> {
+    if local_paths.is_empty() || !is_enabled(conn).await? {
+        return Ok(0);
+    }
+    let cloud = match client(conn).await? {
+        Some(c) => c,
+        None => return Ok(0),
+    };
+    let mut ids = Vec::new();
+    let mut map_ids = Vec::new();
+    let mut dirs = HashSet::new();
+    for p in local_paths {
+        let ps = p.to_string_lossy().to_string();
+        let maps = cloud_file_map::Entity::find()
+            .filter(cloud_file_map::Column::LocalPath.eq(ps))
+            .all(conn)
+            .await?;
+        for m in maps {
+            ids.push(m.remote_file_id.clone());
+            map_ids.push(m.id);
+            dirs.insert(m.remote_path.clone());
+        }
+    }
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    cloud.remove(&ids).await?;
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    for id in map_ids {
+        let _ = cloud_file_map::Entity::delete_by_id(id).exec(conn).await;
+    }
+    for dir in dirs {
+        let _ = cleanup_remote_empty_dirs(&cloud, &dir).await;
+    }
+    crate::utils::notification::record_cloud_delete(&format!("本地文件 {} 个", ids.len()));
+    Ok(ids.len())
 }

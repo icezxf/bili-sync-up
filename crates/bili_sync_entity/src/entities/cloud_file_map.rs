@@ -9,6 +9,8 @@ pub struct Model {
     pub id: i32,
     pub video_id: i32,
     pub page_id: Option<i32>,
+    /// 本地文件绝对路径（唯一标识，云盘同步按它判断文件是否已上传/要删除）
+    pub local_path: String,
     pub remote_path: String,
     pub file_name: String,
     pub remote_file_id: String,
